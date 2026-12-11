@@ -46,6 +46,36 @@ class DoctorOpdServiceTest {
         verify(queue, never()).save(any());
     }
 
+    @Test void consultationReturnsComplaintFromTheAssignedVisit() {
+        DoctorQueueEntry entry = queueEntry();
+        when(entry.getPatientVisit().getPatientReportedComplaints()).thenReturn("Synthetic complaint for visit 70");
+        when(queue.findAssigned(7L, 41L)).thenReturn(Optional.of(entry));
+
+        DoctorConsultationResponse response = service.consultation(jwt, 7L);
+
+        assertEquals(7L, response.queueEntryId());
+        assertEquals(70L, response.patientVisitId());
+        assertEquals("Synthetic complaint for visit 70", response.patientReportedComplaints());
+        verify(queue).findAssigned(7L, 41L);
+    }
+
+    @Test void anotherDoctorCannotReadAssignedVisitComplaint() {
+        Doctor otherDoctor = new Doctor();
+        otherDoctor.setId(42L); otherDoctor.setEmail("other-doctor@example.test");
+        otherDoctor.setEnabled(true); otherDoctor.setApprovalStatus(Doctor.ApprovalStatus.APPROVED);
+        Jwt otherJwt = mock(Jwt.class);
+        when(otherJwt.getSubject()).thenReturn("other-doctor@example.test");
+        when(otherJwt.getClaims()).thenReturn(Map.of("doctorId", 42L));
+        when(doctors.findById(42L)).thenReturn(Optional.of(otherDoctor));
+        when(queue.findAssigned(7L, 42L)).thenReturn(Optional.empty());
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> service.consultation(otherJwt, 7L));
+
+        assertEquals(HttpStatus.NOT_FOUND, ex.getStatusCode());
+        verify(queue).findAssigned(7L, 42L);
+        verify(queue, never()).findAssigned(7L, 41L);
+    }
+
     @Test void inactiveOrUnapprovedDoctorCannotUseOpdService() {
         doctor.setEnabled(false);
         assertThrows(ResponseStatusException.class, () -> service.queue(jwt));
@@ -233,10 +263,12 @@ class DoctorOpdServiceTest {
     @Test void consultationDraftUsesExistingVisitFieldsAndSigningMakesItImmutable() {
         DoctorQueueEntry entry = queueEntry(); when(entry.getStatus()).thenReturn("IN_CONSULTATION", "IN_CONSULTATION", "CONSULTATION_SIGNED");
         PatientVisit visit = entry.getPatientVisit(); when(visit.getConsultationStatus()).thenReturn(null, "SIGNED"); when(visit.getDiagnosis()).thenReturn("Hypertension");
+        when(visit.getPatientReportedComplaints()).thenReturn("Original check-in complaint");
         when(queue.findAssignedForUpdate(7L, 41L)).thenReturn(Optional.of(entry)); when(queue.save(entry)).thenReturn(entry);
         ConsultationDraftRequest draft = new ConsultationDraftRequest("Headache", "Two days", "General fixture", "Heart fixture", "Lungs fixture", "Abdomen fixture", "Rectal fixture",
                 "Hypertension", "Stable", "Review", "Follow-up advised");
-        service.saveDraft(jwt, 7L, draft);
+        DoctorConsultationResponse saved = service.saveDraft(jwt, 7L, draft);
+        assertEquals("Original check-in complaint", saved.patientReportedComplaints());
         verify(visit).setChiefComplaints("Headache");
         verify(visit).setPresentIllness("Two days");
         verify(visit).setGeneralExamination("General fixture");
@@ -248,7 +280,8 @@ class DoctorOpdServiceTest {
         verify(visit).setAssessment("Stable");
         verify(visit).setTreatmentPlan("Review");
         verify(visit).setDoctorNotes("Follow-up advised");
-        service.sign(jwt, 7L);
+        DoctorConsultationResponse signed = service.sign(jwt, 7L);
+        assertEquals("Original check-in complaint", signed.patientReportedComplaints());
         verify(visit).setConsultationStatus("SIGNED"); verify(visit).setConsultationSignedAt(any());
         verify(visit).setEncounterStatus("CONSULTATION_SIGNED"); verify(visit).setCheckoutStatus("PENDING");
         assertThrows(ResponseStatusException.class, () -> service.saveDraft(jwt, 7L, draft));
