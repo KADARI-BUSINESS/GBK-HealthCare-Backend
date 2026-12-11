@@ -74,9 +74,11 @@ class DoctorOpdServiceTest {
     @Test void historicalReadsAreEncounterScopedCappedAndAuditedPerRecord() {
         DoctorQueueEntry entry = queueEntry(); PatientVisit current = entry.getPatientVisit(); Patient patient = current.getPatient();
         PatientVisit historical = mock(PatientVisit.class); when(historical.getId()).thenReturn(98L);
-        when(queue.findAssigned(7L, 41L)).thenReturn(Optional.of(entry)); when(visits.findRelevantClinicalHistory(eq(55L), eq(70L), any(), any(PageRequest.class))).thenReturn(List.of(historical));
+        when(queue.findAssigned(7L, 41L)).thenReturn(Optional.of(entry)); when(visits.findRelevantClinicalHistory(
+                eq(55L), eq(70L), any(), eq(41L), any(PageRequest.class))).thenReturn(List.of(historical));
         assertEquals(1, service.relevantHistory(jwt, 7L).size());
-        verify(visits).findRelevantClinicalHistory(eq(55L), eq(70L), any(), eq(PageRequest.of(0, 20)));
+        verify(visits).findRelevantClinicalHistory(
+                eq(55L), eq(70L), any(), eq(41L), eq(PageRequest.of(0, 20)));
         verify(historyAudit).save(argThat(event -> event.getDoctorId().equals(41L) && event.getPatientId().equals(55L)
                 && event.getEncounterId().equals(70L) && event.getAccessedResourceId().equals(98L)));
         verify(queue).findAssigned(7L, 41L);
@@ -84,21 +86,74 @@ class DoctorOpdServiceTest {
 
     @Test void historyAccessWithNoRelevantRecordsStillCreatesAccessAudit() {
         DoctorQueueEntry entry = queueEntry(); when(queue.findAssigned(7L, 41L)).thenReturn(Optional.of(entry));
-        when(visits.findRelevantClinicalHistory(eq(55L), eq(70L), any(), any(PageRequest.class))).thenReturn(List.of());
+        when(visits.findRelevantClinicalHistory(
+                eq(55L), eq(70L), any(), eq(41L), any(PageRequest.class))).thenReturn(List.of());
         assertTrue(service.relevantHistory(jwt, 7L).isEmpty());
+        verify(visits).findRelevantClinicalHistory(
+                eq(55L), eq(70L), any(), eq(41L), eq(PageRequest.of(0, 20)));
         verify(historyAudit).save(argThat(event -> event.getAccessedResource().equals("PATIENT_HISTORY_EMPTY") && event.getAccessedResourceId() == null));
     }
 
-    @Test void signedNursingIntakeIsReturnedWithNurseAndHandoffMetadata() {
-        DoctorQueueEntry entry = queueEntry(); when(queue.findAssigned(7L, 41L)).thenReturn(Optional.of(entry));
-        NursingQueueEntry nq = mock(NursingQueueEntry.class); when(nq.getId()).thenReturn(8L);
-        NursingIntakeRecord record = new NursingIntakeRecord(nq, 12L, 2,
-                new NursingIntakeRequest(120, 80, 72, null, 16, 98, null, null, "Penicillin", "None", "Stable"),
-                null, "HANDED_OFF", LocalDateTime.now());
-        when(intakes.findTopByQueueEntry_IdAndRecordStateOrderByRevisionDesc(7L, "HANDED_OFF")).thenReturn(Optional.of(record));
-        StaffAccount nurse = mock(StaffAccount.class); when(nurse.getFullName()).thenReturn("Nurse One"); when(staff.findById(12L)).thenReturn(Optional.of(nurse));
+    @Test void signedNursingIntakeUsesNursingQueueIdAndReturnsLatestHandoffRevision() {
+        DoctorQueueEntry entry = queueEntry();
+        NursingQueueEntry nursingQueue = nursingQueueEntry(8L);
+        when(entry.getNursingQueueEntry()).thenReturn(nursingQueue);
+        when(queue.findAssigned(7L, 41L)).thenReturn(Optional.of(entry));
+        NursingIntakeRecord latest = handedOffIntake(nursingQueue, 3, "Latest nursing note");
+        when(intakes.findTopByQueueEntry_IdAndRecordStateOrderByRevisionDesc(8L, "HANDED_OFF"))
+                .thenReturn(Optional.of(latest));
+        StaffAccount nurse = mock(StaffAccount.class);
+        when(nurse.getFullName()).thenReturn("Nurse One");
+        when(staff.findById(12L)).thenReturn(Optional.of(nurse));
+
         DoctorNursingIntakeResponse response = service.nursingIntake(jwt, 7L);
-        assertEquals("Nurse One", response.nurseName()); assertEquals("Penicillin", response.intake().allergies()); assertNotNull(response.handoffAt());
+
+        assertEquals("Nurse One", response.nurseName());
+        assertEquals(8L, response.intake().queueEntryId());
+        assertEquals(3, response.intake().revision());
+        assertEquals("Latest nursing note", response.intake().nursingNotes());
+        assertNotNull(response.handoffAt());
+        verify(queue).findAssigned(7L, 41L);
+        verify(intakes).findTopByQueueEntry_IdAndRecordStateOrderByRevisionDesc(8L, "HANDED_OFF");
+        verify(intakes, never()).findTopByQueueEntry_IdAndRecordStateOrderByRevisionDesc(7L, "HANDED_OFF");
+    }
+
+    @Test void signedNursingIntakeCannotReturnAnotherEncountersIdCollisionRecord() {
+        DoctorQueueEntry entry = queueEntry();
+        NursingQueueEntry thisNursingQueue = nursingQueueEntry(8L);
+        NursingQueueEntry otherNursingQueue = nursingQueueEntry(7L);
+        when(entry.getNursingQueueEntry()).thenReturn(thisNursingQueue);
+        when(queue.findAssigned(7L, 41L)).thenReturn(Optional.of(entry));
+        NursingIntakeRecord thisIntake = handedOffIntake(thisNursingQueue, 2, "This encounter's intake");
+        NursingIntakeRecord otherIntake = handedOffIntake(otherNursingQueue, 99, "Other encounter's intake");
+        when(intakes.findTopByQueueEntry_IdAndRecordStateOrderByRevisionDesc(8L, "HANDED_OFF"))
+                .thenReturn(Optional.of(thisIntake));
+        when(intakes.findTopByQueueEntry_IdAndRecordStateOrderByRevisionDesc(7L, "HANDED_OFF"))
+                .thenReturn(Optional.of(otherIntake));
+        StaffAccount nurse = mock(StaffAccount.class);
+        when(nurse.getFullName()).thenReturn("Nurse One");
+        when(staff.findById(12L)).thenReturn(Optional.of(nurse));
+
+        DoctorNursingIntakeResponse response = service.nursingIntake(jwt, 7L);
+
+        assertEquals(8L, response.intake().queueEntryId());
+        assertEquals(2, response.intake().revision());
+        assertEquals("This encounter's intake", response.intake().nursingNotes());
+        verify(intakes).findTopByQueueEntry_IdAndRecordStateOrderByRevisionDesc(8L, "HANDED_OFF");
+        verify(intakes, never()).findTopByQueueEntry_IdAndRecordStateOrderByRevisionDesc(7L, "HANDED_OFF");
+    }
+
+    private static NursingQueueEntry nursingQueueEntry(Long id) {
+        NursingQueueEntry entry = mock(NursingQueueEntry.class);
+        when(entry.getId()).thenReturn(id);
+        return entry;
+    }
+
+    private static NursingIntakeRecord handedOffIntake(NursingQueueEntry entry, int revision, String notes) {
+        return new NursingIntakeRecord(entry, 12L, revision,
+                new NursingIntakeRequest(120, 80, 72, null, 16, 98, null, null,
+                        "Penicillin", "None", notes),
+                null, "HANDED_OFF", LocalDateTime.now());
     }
 
     @Test void followUpMovesToInProgressOnlyWhenAssignedDoctorStartsConsultation() {
@@ -128,6 +183,47 @@ class DoctorOpdServiceTest {
                 && event.getActorId().equals(41L)));
     }
 
+    @Test void signingRequiresDiagnosisAndLeavesEncounterUnsigned() {
+        DoctorQueueEntry entry = queueEntry();
+        when(entry.getStatus()).thenReturn("IN_CONSULTATION");
+        when(queue.findAssignedForUpdate(7L, 41L)).thenReturn(Optional.of(entry));
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> service.sign(jwt, 7L));
+
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, ex.getStatusCode());
+        assertEquals("A diagnosis is required before signing.", ex.getReason());
+        verify(queue, never()).save(any());
+        verify(audit, never()).save(any());
+    }
+
+    @Test void signingRejectsQueueEntriesThatAreNotInConsultation() {
+        DoctorQueueEntry entry = queueEntry();
+        when(entry.getStatus()).thenReturn("WAITING");
+        when(entry.getPatientVisit().getDiagnosis()).thenReturn("Diagnosis");
+        when(queue.findAssignedForUpdate(7L, 41L)).thenReturn(Optional.of(entry));
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> service.sign(jwt, 7L));
+
+        assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
+        verify(queue, never()).save(any());
+        verify(audit, never()).save(any());
+    }
+
+    @Test void duplicateSigningIsRejectedAfterTheFirstSignature() {
+        DoctorQueueEntry entry = queueEntry();
+        when(entry.getStatus()).thenReturn("IN_CONSULTATION", "CONSULTATION_SIGNED");
+        when(entry.getPatientVisit().getDiagnosis()).thenReturn("Diagnosis");
+        when(queue.findAssignedForUpdate(7L, 41L)).thenReturn(Optional.of(entry));
+        when(queue.save(entry)).thenReturn(entry);
+
+        service.sign(jwt, 7L);
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> service.sign(jwt, 7L));
+
+        assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
+        verify(queue, times(1)).save(entry);
+        verify(audit, times(1)).save(argThat(event -> event.getActionType().equals("CONSULTATION_SIGNED")));
+    }
+
     @Test void followUpCannotBeCompletedBeforeConsultationHasStarted() {
         PatientFollowUp followUp = new PatientFollowUp(); followUp.setId(93L); followUp.setStatus("SCHEDULED");
         assertThrows(IllegalStateException.class, () -> followUp.markCompleted(LocalDateTime.now()));
@@ -138,9 +234,20 @@ class DoctorOpdServiceTest {
         DoctorQueueEntry entry = queueEntry(); when(entry.getStatus()).thenReturn("IN_CONSULTATION", "IN_CONSULTATION", "CONSULTATION_SIGNED");
         PatientVisit visit = entry.getPatientVisit(); when(visit.getConsultationStatus()).thenReturn(null, "SIGNED"); when(visit.getDiagnosis()).thenReturn("Hypertension");
         when(queue.findAssignedForUpdate(7L, 41L)).thenReturn(Optional.of(entry)); when(queue.save(entry)).thenReturn(entry);
-        ConsultationDraftRequest draft = new ConsultationDraftRequest("Headache", "Two days", "Normal", null, null, null, null,
+        ConsultationDraftRequest draft = new ConsultationDraftRequest("Headache", "Two days", "General fixture", "Heart fixture", "Lungs fixture", "Abdomen fixture", "Rectal fixture",
                 "Hypertension", "Stable", "Review", "Follow-up advised");
         service.saveDraft(jwt, 7L, draft);
+        verify(visit).setChiefComplaints("Headache");
+        verify(visit).setPresentIllness("Two days");
+        verify(visit).setGeneralExamination("General fixture");
+        verify(visit).setHeartExamination("Heart fixture");
+        verify(visit).setLungsExamination("Lungs fixture");
+        verify(visit).setAbdomenExamination("Abdomen fixture");
+        verify(visit).setRectalExamination("Rectal fixture");
+        verify(visit).setDiagnosis("Hypertension");
+        verify(visit).setAssessment("Stable");
+        verify(visit).setTreatmentPlan("Review");
+        verify(visit).setDoctorNotes("Follow-up advised");
         service.sign(jwt, 7L);
         verify(visit).setConsultationStatus("SIGNED"); verify(visit).setConsultationSignedAt(any());
         verify(visit).setEncounterStatus("CONSULTATION_SIGNED"); verify(visit).setCheckoutStatus("PENDING");

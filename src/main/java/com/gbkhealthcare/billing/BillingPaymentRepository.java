@@ -1,3 +1,3 @@
 package com.gbkhealthcare.billing;
-import org.springframework.data.repository.Repository;import java.util.List;
-public interface BillingPaymentRepository extends Repository<BillingPayment,Long>{BillingPayment save(BillingPayment payment);java.util.Optional<BillingPayment> findById(Long id);List<BillingPayment> findAllByInvoice_IdOrderByPaidAtAsc(Long invoiceId);}
+import jakarta.persistence.LockModeType;import org.springframework.data.jpa.repository.Lock;import org.springframework.data.repository.Repository;import java.util.List;import java.util.Optional;
+public interface BillingPaymentRepository extends Repository<BillingPayment,Long>{BillingPayment save(BillingPayment payment);Optional<BillingPayment> findById(Long id);@Lock(LockModeType.PESSIMISTIC_READ) Optional<BillingPayment> findByInvoice_IdAndIdempotencyKey(Long invoiceId,String idempotencyKey);List<BillingPayment> findAllByInvoice_IdOrderByPaidAtAsc(Long invoiceId);}

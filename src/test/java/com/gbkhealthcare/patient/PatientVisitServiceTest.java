@@ -1,14 +1,20 @@
 package com.gbkhealthcare.patient;
 
 import com.gbkhealthcare.auth.Doctor;
+import com.gbkhealthcare.auth.DoctorRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Mockito.*;
 
 class PatientVisitServiceTest {
@@ -35,7 +41,7 @@ class PatientVisitServiceTest {
         PatientVisit visit = new PatientVisit();
         visit.setId(10L);
         visit.setPatient(patient);
-        when(patientRepository.findByIdAndDoctorAccount_Id(PATIENT_ID, DOCTOR_A_ID))
+        when(patientRepository.findByIdVisibleToDoctor(PATIENT_ID, DOCTOR_A_ID))
                 .thenReturn(Optional.of(patient));
         when(visitRepository
                 .findByPatient_IdAndPatient_DoctorAccount_IdOrderByVisitDateDesc(
@@ -50,8 +56,8 @@ class PatientVisitServiceTest {
     }
 
     @Test
-    void doctorCannotReadAnotherDoctorsPatientVisits() {
-        when(patientRepository.findByIdAndDoctorAccount_Id(PATIENT_ID, DOCTOR_A_ID))
+    void doctorCannotReadPatientHistoryWithoutOwnershipOrAssignedVisit() {
+        when(patientRepository.findByIdVisibleToDoctor(PATIENT_ID, DOCTOR_A_ID))
                 .thenReturn(Optional.empty());
 
         assertThrows(PatientNotFoundException.class,
@@ -62,8 +68,28 @@ class PatientVisitServiceTest {
     }
 
     @Test
+    void assignedOnlyDoctorReceivesOnlyVisitsAssignedToThem() {
+        Patient patient = patientWithoutOwner();
+        PatientVisit firstAssignedVisit = visit(20L, patient, DOCTOR_A_ID);
+        PatientVisit secondAssignedVisit = visit(21L, patient, DOCTOR_A_ID);
+        when(patientRepository.findByIdVisibleToDoctor(PATIENT_ID, DOCTOR_A_ID))
+                .thenReturn(Optional.of(patient));
+        when(visitRepository.findByPatient_IdAndAssignedDoctor_IdOrderByVisitDateDesc(
+                PATIENT_ID, DOCTOR_A_ID))
+                .thenReturn(List.of(secondAssignedVisit, firstAssignedVisit));
+
+        assertEquals(List.of(secondAssignedVisit, firstAssignedVisit),
+                service.getVisitsByPatientIdForDoctor(PATIENT_ID, DOCTOR_A_ID));
+        verify(visitRepository).findByPatient_IdAndAssignedDoctor_IdOrderByVisitDateDesc(
+                PATIENT_ID, DOCTOR_A_ID);
+        verify(visitRepository, never())
+                .findByPatient_IdAndPatient_DoctorAccount_IdOrderByVisitDateDesc(
+                        anyLong(), anyLong());
+    }
+
+    @Test
     void nonexistentPatientReturnsNotFoundWithoutQueryingVisits() {
-        when(patientRepository.findByIdAndDoctorAccount_Id(999L, DOCTOR_A_ID))
+        when(patientRepository.findByIdVisibleToDoctor(999L, DOCTOR_A_ID))
                 .thenReturn(Optional.empty());
 
         assertThrows(PatientNotFoundException.class,
@@ -71,6 +97,77 @@ class PatientVisitServiceTest {
         verify(visitRepository, never())
                 .findByPatient_IdAndPatient_DoctorAccount_IdOrderByVisitDateDesc(
                         anyLong(), anyLong());
+    }
+
+    @Test
+    void doctorCanReadAnOwnedLegacyVisit() {
+        PatientVisit ownedVisit = new PatientVisit();
+        ownedVisit.setId(20L);
+        ownedVisit.setPatient(patientOwnedBy(DOCTOR_A_ID));
+        when(visitRepository.findById(20L)).thenReturn(Optional.of(ownedVisit));
+
+        assertEquals(ownedVisit, service.getVisitByIdForDoctor(20L, DOCTOR_A_ID));
+    }
+
+    @Test
+    void assignedDoctorCanReadNewOpdVisitBeforeClinicalDocumentation() {
+        PatientVisit assignedVisit = visit(22L, patientWithoutOwner(), DOCTOR_A_ID);
+        when(visitRepository.findById(22L)).thenReturn(Optional.of(assignedVisit));
+
+        var result = PatientVisitController.VisitResponse.from(service.getVisitByIdForDoctor(22L, DOCTOR_A_ID));
+        assertEquals(22L, result.id());
+        assertEquals(PATIENT_ID, result.patientId());
+        assertNull(result.diagnosis());
+    }
+
+    @Test
+    void assignedDoctorCanReadExactVisitEvenWhenPatientHasAnotherOwner() {
+        PatientVisit assignedVisit = visit(22L, patientOwnedBy(2L), DOCTOR_A_ID);
+        when(visitRepository.findById(22L)).thenReturn(Optional.of(assignedVisit));
+
+        assertEquals(assignedVisit, service.getVisitByIdForDoctor(22L, DOCTOR_A_ID));
+    }
+
+    @Test
+    void anotherDoctorsVisitAndMissingVisitBothReturnNotFound() {
+        when(visitRepository.findById(22L))
+                .thenReturn(Optional.of(visit(22L, patientOwnedBy(2L), 2L)));
+        when(visitRepository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThrows(IllegalArgumentException.class, () -> service.getVisitByIdForDoctor(22L, DOCTOR_A_ID));
+        assertThrows(IllegalArgumentException.class, () -> service.getVisitByIdForDoctor(99L, DOCTOR_A_ID));
+    }
+
+    @Test
+    void controllerKeepsMissingAndOutOfScopeVisitResponsesAt404() {
+        DoctorRepository doctors = mock(DoctorRepository.class);
+        Doctor doctor = new Doctor();
+        doctor.setId(DOCTOR_A_ID);
+        doctor.setEnabled(true);
+        doctor.setApprovalStatus(Doctor.ApprovalStatus.APPROVED);
+        when(doctors.findByEmailIgnoreCase("fixture@example.invalid")).thenReturn(Optional.of(doctor));
+        Jwt jwt = Jwt.withTokenValue("fixture").header("alg", "HS256")
+                .subject("fixture@example.invalid").build();
+        PatientVisitController controller = new PatientVisitController(service, doctors);
+        when(visitRepository.findById(22L))
+                .thenReturn(Optional.of(visit(22L, patientOwnedBy(2L), 2L)));
+        when(visitRepository.findById(99L)).thenReturn(Optional.empty());
+
+        for (long id : new long[]{22L, 99L}) {
+            var error = assertThrows(ResponseStatusException.class, () -> controller.getVisit(id, jwt));
+            assertEquals(HttpStatus.NOT_FOUND, error.getStatusCode());
+        }
+    }
+
+    @Test
+    void assignedOnlyDoctorStillCannotUpdateVisitFollowUp() {
+        PatientVisit assignedVisit = visit(23L, patientOwnedBy(2L), DOCTOR_A_ID);
+        when(visitRepository.findById(23L)).thenReturn(Optional.of(assignedVisit));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> service.updateFollowUpForDoctor(
+                        23L, DOCTOR_A_ID, java.time.LocalDate.of(2026, 12, 1), "Follow up"));
+        verify(visitRepository, never()).save(any(PatientVisit.class));
     }
 
     @Test
@@ -135,6 +232,22 @@ class PatientVisitServiceTest {
         patient.setId(PATIENT_ID);
         patient.setDoctorAccount(doctor);
         return patient;
+    }
+
+    private static Patient patientWithoutOwner() {
+        Patient patient = new Patient();
+        patient.setId(PATIENT_ID);
+        return patient;
+    }
+
+    private static PatientVisit visit(Long visitId, Patient patient, Long assignedDoctorId) {
+        Doctor assignedDoctor = new Doctor();
+        assignedDoctor.setId(assignedDoctorId);
+        PatientVisit visit = new PatientVisit();
+        visit.setId(visitId);
+        visit.setPatient(patient);
+        visit.setAssignedDoctor(assignedDoctor);
+        return visit;
     }
 }
 

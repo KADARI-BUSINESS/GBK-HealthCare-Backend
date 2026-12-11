@@ -25,6 +25,8 @@ import java.util.Set;
 public class PatientController {
 
     private static final Set<Integer> ALLOWED_PAGE_SIZES = Set.of(5, 10, 20, 50);
+    private static final Set<String> ALLOWED_GENDER_FILTERS =
+            Set.of("All", "Male", "Female", "Other");
 
     private final PatientService patientService;
     private final DoctorRepository doctorRepository;
@@ -98,7 +100,7 @@ public class PatientController {
                     "Search text is too long.");
         }
         if (gender != null && !gender.isBlank()
-                && !Set.of("Male", "Female", "Other").contains(gender)) {
+                && !ALLOWED_GENDER_FILTERS.contains(gender)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Gender filter is invalid.");
         }
@@ -147,7 +149,7 @@ public class PatientController {
                     "Search text is too long.");
         }
         if (gender != null && !gender.isBlank()
-                && !Set.of("Male", "Female", "Other").contains(gender)) {
+                && !ALLOWED_GENDER_FILTERS.contains(gender)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Gender filter is invalid.");
         }

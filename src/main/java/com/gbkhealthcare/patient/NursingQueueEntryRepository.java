@@ -8,6 +8,8 @@ import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
 import java.util.Optional;
 import java.util.List;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 
 public interface NursingQueueEntryRepository extends JpaRepository<NursingQueueEntry, Long> {
     Optional<NursingQueueEntry> findByVisit_Id(Long visitId);
@@ -25,6 +27,16 @@ public interface NursingQueueEntryRepository extends JpaRepository<NursingQueueE
             ORDER BY v.emergencyPriority DESC, q.createdAt ASC, q.id ASC
             """)
     List<NursingQueueEntry> findActiveQueue();
+
+    @Query("""
+            select q from NursingQueueEntry q
+            join fetch q.visit v
+            join fetch v.patient p
+            left join fetch v.assignedDoctor d
+            where q.status in ('WAITING', 'CLAIMED', 'HANDED_OFF')
+            order by v.emergencyPriority desc, q.createdAt asc, q.id asc
+            """)
+    Page<NursingQueueEntry> findStaffOpdActive(Pageable pageable);
 
     @Query("""
             SELECT COUNT(q) FROM NursingQueueEntry q

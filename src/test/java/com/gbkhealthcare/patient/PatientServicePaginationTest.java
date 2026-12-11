@@ -8,9 +8,11 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.any;
@@ -36,7 +38,7 @@ class PatientServicePaginationTest {
         Patient patient = new Patient();
         patient.setId(25L);
         when(patientRepository.findPageByDoctorAndFilters(
-                eq(7L), eq("Ravi"), eq("Male"), any(Pageable.class)))
+                eq(7L), eq("Ravi"), eq("Male"), eq(null), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(patient),
                         PageRequest.of(1, 20), 45));
 
@@ -53,7 +55,7 @@ class PatientServicePaginationTest {
 
         ArgumentCaptor<Pageable> pageable = ArgumentCaptor.forClass(Pageable.class);
         verify(patientRepository).findPageByDoctorAndFilters(
-                eq(7L), eq("Ravi"), eq("Male"), pageable.capture());
+                eq(7L), eq("Ravi"), eq("Male"), eq(null), pageable.capture());
         assertEquals(1, pageable.getValue().getPageNumber());
         assertEquals(20, pageable.getValue().getPageSize());
         assertEquals(Sort.unsorted(), pageable.getValue().getSort());
@@ -62,7 +64,7 @@ class PatientServicePaginationTest {
     @Test
     void firstPageReportsCorrectPageMetadata() {
         when(patientRepository.findPageByDoctorAndFilters(
-                eq(7L), eq(null), eq(null), any(Pageable.class)))
+                eq(7L), eq(null), eq(null), eq(null), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(new Patient()), PageRequest.of(0, 10), 25));
 
         PatientPageResponse result = patientService.findPageByDoctorAccountId(
@@ -80,7 +82,7 @@ class PatientServicePaginationTest {
         Patient patient = patient(51L);
         PageRequest pageRequest = PageRequest.of(0, 5);
         when(patientRepository.findPageByDoctorAndFilters(
-                eq(7L), eq(null), eq(null), eq(pageRequest)))
+                eq(7L), eq(null), eq(null), eq(null), eq(pageRequest)))
                 .thenReturn(new PageImpl<>(List.of(patient), pageRequest, 1));
 
         PatientPageResponse result = patientService.findPageByDoctorAccountId(
@@ -90,7 +92,7 @@ class PatientServicePaginationTest {
         assertEquals(5, result.size());
         assertEquals(1, result.totalElements());
         verify(patientRepository).findPageByDoctorAndFilters(
-                eq(7L), eq(null), eq(null), eq(pageRequest));
+                eq(7L), eq(null), eq(null), eq(null), eq(pageRequest));
     }
 
     @Test
@@ -99,7 +101,7 @@ class PatientServicePaginationTest {
         Patient anotherExistingPatient = patient(41L);
         Patient newlyRegisteredPatient = patient(164L);
         when(patientRepository.findPageByDoctorAndFilters(
-                eq(7L), eq(null), eq(null), any(Pageable.class)))
+                eq(7L), eq(null), eq(null), eq(null), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(existingPatient, anotherExistingPatient, newlyRegisteredPatient),
                         PageRequest.of(0, 10), 163));
 
@@ -110,13 +112,13 @@ class PatientServicePaginationTest {
         assertEquals(163, result.totalElements());
         assertEquals(17, result.totalPages());
         verify(patientRepository).findPageByDoctorAndFilters(
-                eq(7L), eq(null), eq(null), any(Pageable.class));
+                eq(7L), eq(null), eq(null), eq(null), any(Pageable.class));
     }
 
     @Test
     void convertsBlankSearchAndGenderToNoFilters() {
         when(patientRepository.findPageByDoctorAndFilters(
-                eq(7L), eq(null), eq(null), any(Pageable.class)))
+                eq(7L), eq(null), eq(null), eq(null), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 10), 0));
 
         PatientPageResponse result = patientService.findPageByDoctorAccountId(
@@ -126,6 +128,40 @@ class PatientServicePaginationTest {
         assertEquals(0, result.number());
         assertTrue(result.first());
         assertTrue(result.last());
+        verify(patientRepository).findPageByDoctorAndFilters(
+                eq(7L), eq(null), eq(null), eq(null), any(Pageable.class));
+    }
+
+    @Test
+    void allGenderDoesNotRestrictAndNumericSearchIsAlsoAnExactPatientId() {
+        when(patientRepository.findPageByDoctorAndFilters(
+                eq(7L), eq("90269"), eq(null), eq(90269L), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 10), 0));
+
+        patientService.findPageByDoctorAccountId(7L, 0, 10, " 90269 ", "All");
+
+        verify(patientRepository).findPageByDoctorAndFilters(
+                eq(7L), eq("90269"), eq(null), eq(90269L), any(Pageable.class));
+    }
+
+    @Test
+    void findsPatientDetailUsingAuthenticatedDoctorsVisibilityScope() {
+        Patient patient = patient(72L);
+        when(patientRepository.findByIdVisibleToDoctor(72L, 7L))
+                .thenReturn(Optional.of(patient));
+
+        assertEquals(patient, patientService.findByIdForDoctor(72L, 7L));
+        verify(patientRepository).findByIdVisibleToDoctor(72L, 7L);
+    }
+
+    @Test
+    void hidesPatientDetailWhenDoctorNeitherOwnsNorHasAnAssignedVisit() {
+        when(patientRepository.findByIdVisibleToDoctor(72L, 7L))
+                .thenReturn(Optional.empty());
+
+        assertThrows(PatientNotFoundException.class,
+                () -> patientService.findByIdForDoctor(72L, 7L));
+        verify(patientRepository).findByIdVisibleToDoctor(72L, 7L);
     }
 
     private static Patient patient(long id) {

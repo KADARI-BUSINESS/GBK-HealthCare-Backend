@@ -59,6 +59,13 @@ public class NursingQueueEntry {
         claimedAt = at;
     }
 
+    public void releaseClaim() {
+        if (!"CLAIMED".equals(status)) throw new IllegalStateException("Only claimed queue entries can be released.");
+        status = "WAITING";
+        claimedByStaffId = null;
+        claimedAt = null;
+    }
+
     public void handoff(LocalDateTime at) {
         if (!"CLAIMED".equals(status)) throw new IllegalStateException("Only claimed queue entries can be handed off.");
         status = "HANDED_OFF";

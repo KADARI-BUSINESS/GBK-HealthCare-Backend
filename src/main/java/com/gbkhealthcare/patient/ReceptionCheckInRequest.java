@@ -16,7 +16,24 @@ public record ReceptionCheckInRequest(
         @Valid PatientController.PatientRequest newPatient,
         @Positive Long followUpId,
         boolean emergencyPriority,
-        @Size(max = 1500) String emergencyNote) {
+        @Size(max = 1500) String emergencyNote,
+        String patientReportedComplaints) {
+
+    // Match the edge whitespace removed by String.trim() in the Reception browser client.
+    private static final java.util.regex.Pattern COMPLAINT_EDGE_WHITESPACE =
+            java.util.regex.Pattern.compile("\\A[\\s\\p{Zs}\\u2028\\u2029\\uFEFF]+|[\\s\\p{Zs}\\u2028\\u2029\\uFEFF]+\\z");
+
+    // Validate through a boolean so rejected-value diagnostics do not include the complaint text.
+    @AssertTrue(message = "Patient-reported complaints must be at most 1,000 characters.")
+    public boolean isPatientReportedComplaintLengthValid() {
+        return patientReportedComplaints == null || patientReportedComplaints.length() <= 1000;
+    }
+
+    String normalizedPatientReportedComplaints() {
+        if (patientReportedComplaints == null) return null;
+        String trimmed = COMPLAINT_EDGE_WHITESPACE.matcher(patientReportedComplaints).replaceAll("");
+        return trimmed.isEmpty() ? null : trimmed;
+    }
 
     @AssertTrue(message = "Provide exactly one of patientId or newPatient.")
     public boolean isPatientSourceValid() {

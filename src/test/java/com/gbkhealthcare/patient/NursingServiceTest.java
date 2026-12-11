@@ -7,6 +7,7 @@ import com.gbkhealthcare.auth.StaffRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.http.HttpStatus;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -36,6 +37,100 @@ class NursingServiceTest {
         verify(queue).findActiveQueue();
     }
 
+    @Test void exactEncounterContextReturnsTheOriginalComplaintOnlyToTheCurrentClaimOwner() {
+        var entry = claimedQueue();
+        var visit = entry.getVisit();
+        when(visit.getPatientReportedComplaints()).thenReturn("Synthetic original statement");
+        when(queue.findByVisit_Id(31L)).thenReturn(Optional.of(entry));
+
+        var context = service.encounterContext(31L, nurse);
+
+        assertEquals(31L, context.patientVisitId());
+        assertEquals(9L, context.queueEntryId());
+        assertEquals("CLAIMED", context.status());
+        assertTrue(context.ownedByCurrentNurse());
+        assertEquals("Synthetic original statement", context.patientReportedComplaints());
+        assertNull(context.handoff());
+        verify(visit, never()).getChiefComplaints();
+        verifyNoInteractions(intakes, audit, doctorQueue);
+    }
+
+    @Test void unclaimedAndOtherNursesClaimsExposeOnlyTheirQueueState() {
+        var entry = claimedQueue();
+        var visit = entry.getVisit();
+        when(entry.getStatus()).thenReturn("WAITING", "CLAIMED");
+        when(entry.getClaimedByStaffId()).thenReturn(null, 88L);
+        when(queue.findByVisit_Id(31L)).thenReturn(Optional.of(entry));
+
+        var waiting = service.encounterContext(31L, nurse);
+        assertEquals("WAITING", waiting.status());
+        assertFalse(waiting.ownedByCurrentNurse());
+        assertNull(waiting.patientReportedComplaints());
+        assertNull(waiting.handoff());
+
+        var claimedByAnother = service.encounterContext(31L, nurse);
+        assertEquals("CLAIMED", claimedByAnother.status());
+        assertFalse(claimedByAnother.ownedByCurrentNurse());
+        assertNull(claimedByAnother.patientReportedComplaints());
+        assertNull(claimedByAnother.handoff());
+        verifyNoInteractions(visit, intakes, audit, doctorQueue);
+    }
+
+    @Test void handedOffContextConfirmsDoctorQueuePlacementForTheFormerClaimOwner() {
+        var entry = claimedQueue();
+        var visit = entry.getVisit();
+        var doctor = mock(Doctor.class);
+        var target = mock(DoctorQueueEntry.class);
+        LocalDateTime handedOffAt = LocalDateTime.of(2026, 12, 7, 11, 30);
+        when(entry.getStatus()).thenReturn("HANDED_OFF");
+        when(entry.getHandedOffAt()).thenReturn(handedOffAt);
+        when(visit.getId()).thenReturn(31L);
+        when(doctor.getId()).thenReturn(4L);
+        when(target.getPatientVisit()).thenReturn(visit);
+        when(target.getAssignedDoctor()).thenReturn(doctor);
+        when(target.getId()).thenReturn(76L);
+        when(queue.findByVisit_Id(31L)).thenReturn(Optional.of(entry));
+        when(doctorQueue.findByNursingQueueEntry_Id(9L)).thenReturn(Optional.of(target));
+
+        var confirmed = service.encounterContext(31L, nurse);
+
+        assertEquals("HANDED_OFF", confirmed.status());
+        assertNull(confirmed.patientReportedComplaints());
+        assertEquals(new NursingHandoffResponse(76L, 31L, 4L, "WAITING", handedOffAt), confirmed.handoff());
+        verify(visit, never()).getPatientReportedComplaints();
+        verify(target, never()).getStatus();
+        verifyNoInteractions(intakes, audit);
+    }
+
+    @Test void handedOffContextAllowsTheOriginalReceptionActorToSeeOnlyTheState() {
+        var entry = claimedQueue();
+        var visit = entry.getVisit();
+        when(entry.getStatus()).thenReturn("HANDED_OFF");
+        when(entry.getClaimedByStaffId()).thenReturn(88L);
+        when(visit.getCheckedInByStaffId()).thenReturn(12L, 77L);
+        when(queue.findByVisit_Id(31L)).thenReturn(Optional.of(entry));
+
+        var originalActor = service.encounterContext(31L, nurse);
+
+        assertEquals("HANDED_OFF", originalActor.status());
+        assertFalse(originalActor.ownedByCurrentNurse());
+        assertNull(originalActor.patientReportedComplaints());
+        assertNull(originalActor.handoff());
+        var unrelated = assertThrows(ResponseStatusException.class, () -> service.encounterContext(31L, nurse));
+        assertEquals(HttpStatus.NOT_FOUND, unrelated.getStatusCode());
+        verify(visit, never()).getPatientReportedComplaints();
+        verifyNoInteractions(intakes, audit, doctorQueue);
+    }
+
+    @Test void missingVisitReturnsNotFoundAndMissingActorCannotLookUpAVisit() {
+        var absent = assertThrows(ResponseStatusException.class, () -> service.encounterContext(99L, nurse));
+        assertEquals(HttpStatus.NOT_FOUND, absent.getStatusCode());
+        var anonymous = assertThrows(ResponseStatusException.class, () -> service.encounterContext(98L, null));
+        assertEquals(HttpStatus.UNAUTHORIZED, anonymous.getStatusCode());
+        verify(queue).findByVisit_Id(99L);
+        verifyNoMoreInteractions(queue);
+    }
+
     @Test void claimUsesLockedRowAndPreventsSecondClaim() {
         NursingQueueEntry entry = responseQueueEntry();
         when(entry.getStatus()).thenReturn("WAITING", "CLAIMED", "CLAIMED");
@@ -45,6 +140,88 @@ class NursingServiceTest {
         verify(queue, times(2)).findByIdForUpdate(9L);
         verify(queue).save(entry);
         verify(audit).save(argThat(event -> event.getActionType().equals("CLAIMED") && event.getActorStaffId().equals(12L)));
+    }
+
+    @Test void claimingNurseCanReleaseClaimOnceAndAuditTheCurrentIntakeRevision() {
+        NursingQueueEntry entry = responseQueueEntry();
+        when(entry.getStatus()).thenReturn("CLAIMED", "WAITING", "WAITING");
+        when(entry.getClaimedByStaffId()).thenReturn(12L, null);
+        when(entry.getClaimedAt()).thenReturn(null);
+        when(intakes.findMaxRevision(9L)).thenReturn(3);
+        when(queue.findByIdForUpdate(9L)).thenReturn(Optional.of(entry));
+        when(queue.save(entry)).thenReturn(entry);
+
+        NursingQueueItemResponse released = service.releaseClaim(9L, nurse);
+
+        assertEquals("WAITING", released.status());
+        assertNull(released.claimedByStaffId());
+        assertNull(released.claimedAt());
+        verify(entry).releaseClaim();
+        verify(queue).save(entry);
+        verify(audit).save(argThat(event -> event.getActionType().equals("CLAIM_RELEASED")
+                && event.getActorStaffId().equals(12L) && event.getRevision().equals(3)));
+        verify(intakes, never()).save(any(NursingIntakeRecord.class));
+
+        ResponseStatusException duplicate = assertThrows(
+                ResponseStatusException.class, () -> service.releaseClaim(9L, nurse));
+        assertEquals(HttpStatus.CONFLICT, duplicate.getStatusCode());
+        verify(audit, times(1)).save(any(NursingIntakeAuditEvent.class));
+    }
+
+    @Test void anotherNurseCannotReleaseAClaim() {
+        NursingQueueEntry entry = claimedQueue();
+        when(entry.getClaimedByStaffId()).thenReturn(88L);
+        when(queue.findByIdForUpdate(9L)).thenReturn(Optional.of(entry));
+
+        ResponseStatusException denied = assertThrows(
+                ResponseStatusException.class, () -> service.releaseClaim(9L, nurse));
+
+        assertEquals(HttpStatus.FORBIDDEN, denied.getStatusCode());
+        verify(queue, never()).save(any(NursingQueueEntry.class));
+        verify(audit, never()).save(any(NursingIntakeAuditEvent.class));
+        verifyNoInteractions(intakes);
+    }
+
+    @Test void releasedClaimCanBeReclaimedThroughLockedStateTransitions() {
+        NursingQueueEntry entry = realClaimedQueueEntry();
+        when(queue.findByIdForUpdate(9L)).thenReturn(Optional.of(entry));
+        when(queue.save(entry)).thenReturn(entry);
+        when(intakes.findMaxRevision(9L)).thenReturn(2);
+
+        NursingQueueItemResponse released = service.releaseClaim(9L, nurse);
+        NursingQueueItemResponse reclaimed = service.claim(9L, nurse);
+
+        assertEquals("WAITING", released.status());
+        assertNull(released.claimedByStaffId());
+        assertNull(released.claimedAt());
+        assertEquals("CLAIMED", reclaimed.status());
+        assertEquals(12L, reclaimed.claimedByStaffId());
+        assertNotNull(reclaimed.claimedAt());
+        verify(queue, times(2)).findByIdForUpdate(9L);
+        verify(queue, times(2)).save(entry);
+        verify(audit).save(argThat(event -> event.getActionType().equals("CLAIM_RELEASED")));
+        verify(audit).save(argThat(event -> event.getActionType().equals("CLAIMED")));
+    }
+
+    @Test void handedOffOrDoctorStartedEncountersCannotBeReleased() {
+        NursingQueueEntry handedOff = claimedQueue();
+        when(handedOff.getStatus()).thenReturn("HANDED_OFF");
+        when(handedOff.getHandedOffAt()).thenReturn(LocalDateTime.now());
+        when(queue.findByIdForUpdate(9L)).thenReturn(Optional.of(handedOff));
+
+        ResponseStatusException handedOffConflict = assertThrows(
+                ResponseStatusException.class, () -> service.releaseClaim(9L, nurse));
+        assertEquals(HttpStatus.CONFLICT, handedOffConflict.getStatusCode());
+
+        NursingQueueEntry doctorStarted = claimedQueue();
+        when(doctorStarted.getVisit().getEncounterStatus()).thenReturn("IN_CONSULTATION");
+        when(queue.findByIdForUpdate(10L)).thenReturn(Optional.of(doctorStarted));
+
+        ResponseStatusException consultationConflict = assertThrows(
+                ResponseStatusException.class, () -> service.releaseClaim(10L, nurse));
+        assertEquals(HttpStatus.CONFLICT, consultationConflict.getStatusCode());
+        verify(queue, never()).save(any(NursingQueueEntry.class));
+        verify(audit, never()).save(any(NursingIntakeAuditEvent.class));
     }
 
     @Test void bmiIsCalculatedFromHeightAndWeightAndUnavailableValuesStayNull() {
@@ -81,14 +258,19 @@ class NursingServiceTest {
 
     @Test void controllerRequiresActiveNurseRole() {
         StaffAccessService access = mock(StaffAccessService.class);
-        NursingController controller = new NursingController(access, service);
+        NursingService nursing = mock(NursingService.class);
+        NursingController controller = new NursingController(access, nursing);
         org.springframework.security.oauth2.jwt.Jwt jwt = mock(org.springframework.security.oauth2.jwt.Jwt.class);
         when(access.requireRole(jwt, StaffRole.NURSE)).thenReturn(nurse);
         when(queue.findActiveQueue()).thenReturn(List.of());
         assertTrue(controller.queue(jwt).isEmpty());
         verify(access).requireRole(jwt, StaffRole.NURSE);
+        controller.release(jwt, 9L);
+        verify(access, times(2)).requireRole(jwt, StaffRole.NURSE);
+        verify(nursing).releaseClaim(9L, nurse);
         when(access.requireRole(jwt, StaffRole.NURSE)).thenThrow(new ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN));
         assertThrows(ResponseStatusException.class, () -> controller.queue(jwt));
+        assertThrows(ResponseStatusException.class, () -> controller.release(jwt, 9L));
     }
 
     @Test void saveIntakePersistsRevisionAndAuditWithoutChangingVisit() {
@@ -138,9 +320,33 @@ class NursingServiceTest {
         var lock = NursingQueueEntryRepository.class.getMethod("findByIdForUpdate", Long.class).getAnnotation(org.springframework.data.jpa.repository.Lock.class);
         assertNotNull(lock); assertEquals(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE, lock.value());
         assertNotNull(NursingService.class.getMethod("claim", Long.class, StaffAccount.class).getAnnotation(org.springframework.transaction.annotation.Transactional.class));
+        assertNotNull(NursingService.class.getMethod("releaseClaim", Long.class, StaffAccount.class).getAnnotation(org.springframework.transaction.annotation.Transactional.class));
         assertNotNull(NursingService.class.getMethod("saveIntake", Long.class, StaffAccount.class, NursingIntakeRequest.class).getAnnotation(org.springframework.transaction.annotation.Transactional.class));
         assertNotNull(NursingService.class.getMethod("handoff", Long.class, StaffAccount.class).getAnnotation(org.springframework.transaction.annotation.Transactional.class));
     }
+
+    private NursingQueueEntry realClaimedQueueEntry() {
+        PatientVisit visit = mock(PatientVisit.class);
+        Patient patient = mock(Patient.class);
+        Doctor doctor = mock(Doctor.class);
+        when(visit.getPatient()).thenReturn(patient);
+        when(visit.getAssignedDoctor()).thenReturn(doctor);
+        when(visit.getId()).thenReturn(31L);
+        when(patient.getId()).thenReturn(54L);
+        when(patient.getFullName()).thenReturn("Test Patient");
+        when(patient.getAge()).thenReturn(42);
+        when(patient.getGender()).thenReturn("Other");
+        when(patient.getPhone()).thenReturn("9000000000");
+        when(doctor.getId()).thenReturn(4L);
+        when(doctor.getFullName()).thenReturn("Assigned Doctor");
+
+        NursingQueueEntry entry = spy(new NursingQueueEntry(visit));
+        doReturn(9L).when(entry).getId();
+        doReturn(LocalDateTime.now().minusMinutes(2)).when(entry).getCreatedAt();
+        entry.claim(12L, LocalDateTime.now().minusMinutes(1));
+        return entry;
+    }
+
 
     private NursingQueueEntry claimedQueue() {
         NursingQueueEntry entry = mock(NursingQueueEntry.class); when(entry.getId()).thenReturn(9L);

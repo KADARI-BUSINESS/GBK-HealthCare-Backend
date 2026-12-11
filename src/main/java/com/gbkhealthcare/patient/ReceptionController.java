@@ -4,6 +4,10 @@ import com.gbkhealthcare.auth.StaffAccessService;
 import com.gbkhealthcare.auth.StaffAccount;
 import com.gbkhealthcare.auth.StaffRole;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import java.util.UUID;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -26,6 +30,17 @@ public class ReceptionController {
             @RequestParam String query) {
         requireReception(jwt);
         return reception.searchPatients(query);
+    }
+
+    @GetMapping("/patients/directory")
+    public ReceptionPatientDirectoryPage patientDirectory(@AuthenticationPrincipal Jwt jwt,
+            @RequestParam(defaultValue = "") String query,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(defaultValue = "registeredVisitDate") String sort,
+            @RequestParam(defaultValue = "desc") String direction) {
+        requireReception(jwt);
+        return reception.patientDirectory(query, page, size, sort, direction);
     }
 
     @GetMapping("/doctors")
@@ -82,6 +97,17 @@ public class ReceptionController {
         StaffAccount actor = requireReception(jwt);
         return reception.checkIn(request, actor);
     }
+
+    @PostMapping("/check-ins/receipt")
+    public ResponseEntity<ReceptionCheckInReceipt> checkInReceipt(
+            @AuthenticationPrincipal Jwt jwt, @Valid @RequestBody ReceiptLookup request) {
+        StaffAccount actor = requireReception(jwt);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(reception.checkInReceipt(request.requestKey(), actor));
+    }
+
+    public record ReceiptLookup(@NotNull UUID requestKey) {}
 
     private StaffAccount requireReception(Jwt jwt) {
         return access.requireRole(jwt, StaffRole.RECEPTION);

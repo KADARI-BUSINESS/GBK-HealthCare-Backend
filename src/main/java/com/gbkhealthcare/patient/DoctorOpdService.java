@@ -91,7 +91,8 @@ public class DoctorOpdService {
     @Transactional(readOnly = true)
     public DoctorNursingIntakeResponse nursingIntake(Jwt jwt, Long queueId) {
         Doctor doctor = requireDoctor(jwt); DoctorQueueEntry entry = assigned(queueId, doctor.getId());
-        NursingIntakeRecord record = intakes.findTopByQueueEntry_IdAndRecordStateOrderByRevisionDesc(queueId, "HANDED_OFF")
+        NursingIntakeRecord record = intakes.findTopByQueueEntry_IdAndRecordStateOrderByRevisionDesc(
+                entry.getNursingQueueEntry().getId(), "HANDED_OFF")
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Signed nursing handoff not found."));
         StaffAccount nurse = staff.findById(record.getNurseStaffId()).orElse(null);
         return new DoctorNursingIntakeResponse(NursingIntakeResponse.from(record), record.getNurseStaffId(),
@@ -103,7 +104,7 @@ public class DoctorOpdService {
         Doctor doctor = requireDoctor(jwt); DoctorQueueEntry entry = assigned(queueId, doctor.getId());
         PatientVisit current = entry.getPatientVisit();
         List<PatientVisit> records = visits.findRelevantClinicalHistory(current.getPatient().getId(), current.getId(),
-                current.getCreatedAt(), PageRequest.of(0, HISTORY_LIMIT));
+                current.getCreatedAt(), doctor.getId(), PageRequest.of(0, HISTORY_LIMIT));
         LocalDateTime at = now();
         if (records.isEmpty()) {
             historyAudit.save(new PatientHistoryAccessEvent(doctor.getId(), current.getPatient().getId(), current.getId(), "PATIENT_HISTORY_EMPTY", null, at));

@@ -7,6 +7,8 @@ import org.springframework.data.repository.query.Param;
 import jakarta.persistence.LockModeType;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 
 public interface DoctorQueueEntryRepository extends Repository<DoctorQueueEntry, Long> {
     DoctorQueueEntry save(DoctorQueueEntry entry);
@@ -25,7 +27,32 @@ public interface DoctorQueueEntryRepository extends Repository<DoctorQueueEntry,
             join fetch q.patientVisit v join fetch v.patient p
             where q.assignedDoctor.id = :doctorId
               and q.status in ('WAITING', 'CLAIMED', 'IN_CONSULTATION', 'ON_HOLD', 'CONSULTATION_SIGNED')
+              and (v.checkoutStatus is null or v.checkoutStatus <> 'COMPLETE')
             order by v.emergencyPriority desc, q.createdAt asc, q.id asc
             """)
     List<DoctorQueueEntry> findActiveForDoctor(@Param("doctorId") Long doctorId);
+
+    @Query("""
+            select q from DoctorQueueEntry q
+            join fetch q.patientVisit v
+            join fetch v.patient p
+            left join fetch v.assignedDoctor d
+            where q.status in ('WAITING', 'CLAIMED', 'IN_CONSULTATION', 'ON_HOLD', 'CONSULTATION_SIGNED')
+              and (v.checkoutStatus is null or v.checkoutStatus <> 'COMPLETE')
+            order by v.emergencyPriority desc, q.createdAt asc, q.id asc
+            """)
+    Page<DoctorQueueEntry> findStaffOpdActive(Pageable pageable);
+
+    @Query("""
+            select count(q) from DoctorQueueEntry q
+            where q.status = 'WAITING' and q.patientVisit.visitDate = :today
+            """)
+    long countTodayWaiting(@Param("today") java.time.LocalDate today);
+
+    @Query("""
+            select count(q) from DoctorQueueEntry q
+            where q.status in ('CLAIMED', 'IN_CONSULTATION', 'ON_HOLD')
+              and q.patientVisit.visitDate = :today
+            """)
+    long countTodayWithDoctor(@Param("today") java.time.LocalDate today);
 }

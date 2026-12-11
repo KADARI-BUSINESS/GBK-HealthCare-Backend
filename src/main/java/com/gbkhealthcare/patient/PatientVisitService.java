@@ -117,8 +117,14 @@ public class PatientVisitService {
                         Long doctorAccountId) {
 
                 Patient patient = patientRepository
-                                .findByIdAndDoctorAccount_Id(patientId, doctorAccountId)
+                                .findByIdVisibleToDoctor(patientId, doctorAccountId)
                                 .orElseThrow(() -> new PatientNotFoundException(patientId));
+
+                if (!isOwnedByDoctor(patient, doctorAccountId)) {
+                        return patientVisitRepository
+                                        .findByPatient_IdAndAssignedDoctor_IdOrderByVisitDateDesc(
+                                                        patient.getId(), doctorAccountId);
+                }
 
                 return patientVisitRepository
                                 .findByPatient_IdAndPatient_DoctorAccount_IdOrderByVisitDateDesc(
@@ -133,7 +139,9 @@ public class PatientVisitService {
                 PatientVisit visit = patientVisitRepository.findById(visitId)
                                 .orElseThrow(() -> new IllegalArgumentException("Visit not found."));
 
-                if (!isOwnedByDoctor(visit.getPatient(), doctorAccountId)) {
+                boolean assignedToDoctor = visit.getAssignedDoctor() != null
+                                && doctorAccountId.equals(visit.getAssignedDoctor().getId());
+                if (!isOwnedByDoctor(visit.getPatient(), doctorAccountId) && !assignedToDoctor) {
                         throw new IllegalArgumentException("Visit not found.");
                 }
 

@@ -71,6 +71,73 @@ class AdminStaffManagementServiceTest {
         verify(accounts).findByIdForUpdate(9L);
     }
 
+    @Test void createCanStartInactiveAndRejectsDuplicateEmail() {
+        StaffCreateRequest request = new StaffCreateRequest("Test Staff", "staff@example.test", "9876543210",
+                "unique-temporary-secret", Set.of(StaffRole.RECEPTION), false);
+        when(accounts.existsByEmailIgnoreCase("staff@example.test")).thenReturn(true, false);
+
+        ResponseStatusException duplicate = assertThrows(ResponseStatusException.class,
+                () -> service.create(request, 88L, "admin@example.test"));
+
+        assertEquals(HttpStatus.CONFLICT, duplicate.getStatusCode());
+        when(passwords.encode(request.temporaryPassword())).thenReturn("$2a$12$hash");
+        when(accounts.saveAndFlush(any(StaffAccount.class))).thenAnswer(invocation -> {
+            StaffAccount saved = invocation.getArgument(0);
+            saved.setId(41L);
+            return saved;
+        });
+        when(assignments.save(any(StaffRoleAssignment.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(assignments.findAllByStaff_IdAndActiveTrueOrderByRoleAsc(41L)).thenReturn(List.of());
+
+        StaffAccountResponse created = service.create(request, 88L, "admin@example.test");
+
+        assertFalse(created.enabled());
+        assertEquals(Set.of(StaffRole.RECEPTION), created.roles());
+        verify(passwords).encode("unique-temporary-secret");
+    }
+
+    @Test void updateChangesAccountFieldsAndAssignedRole() {
+        StaffAccount account = account(9L);
+        account.setEmail("old@example.test");
+        when(accounts.findByIdForUpdate(9L)).thenReturn(Optional.of(account));
+        when(accounts.existsByEmailIgnoreCase("new@example.test")).thenReturn(false);
+        when(accounts.saveAndFlush(account)).thenReturn(account);
+        when(assignments.findByStaff_IdAndRole(9L, StaffRole.RECEPTION)).thenReturn(Optional.empty());
+        when(assignments.findByStaff_IdAndRole(9L, StaffRole.NURSE)).thenReturn(Optional.empty());
+        when(assignments.findByStaff_IdAndRole(9L, StaffRole.CHECKOUT)).thenReturn(Optional.empty());
+        when(assignments.save(any(StaffRoleAssignment.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(assignments.findAllByStaff_IdAndActiveTrueOrderByRoleAsc(9L))
+                .thenReturn(List.of(new StaffRoleAssignment(account, StaffRole.NURSE, 88L)));
+
+        StaffAccountResponse updated = service.update(9L,
+                new StaffUpdateRequest("Updated Staff", "new@example.test", "9876543210", Set.of(StaffRole.NURSE)),
+                88L, "admin@example.test");
+
+        assertEquals("Updated Staff", updated.fullName());
+        assertEquals("new@example.test", updated.email());
+        assertEquals("9876543210", updated.mobileNumber());
+        assertEquals(Set.of(StaffRole.NURSE), updated.roles());
+        verify(sessions).revokeAll(9L);
+    }
+
+    @Test void resetPasswordHashesNewPasswordRevokesSessionsAndDoesNotReturnIt() throws Exception {
+        StaffAccount account = account(9L);
+        when(accounts.findByIdForUpdate(9L)).thenReturn(Optional.of(account));
+        when(passwords.encode("another-unique-secret")).thenReturn("$2a$12$anotherhash");
+        when(accounts.save(account)).thenReturn(account);
+        when(assignments.findAllByStaff_IdAndActiveTrueOrderByRoleAsc(9L)).thenReturn(List.of());
+
+        StaffAccountResponse response = service.resetPassword(9L,
+                new StaffPasswordResetRequest("another-unique-secret"), 88L, "admin@example.test");
+
+        assertEquals("$2a$12$anotherhash", account.getPasswordHash());
+        assertFalse(response.toString().contains("another-unique-secret"));
+        assertFalse(response.toString().contains("$2a$12$anotherhash"));
+        verify(sessions).revokeAll(9L);
+        verify(audit).save(any(StaffAccountAuditEvent.class));
+        assertEquals("PASSWORD_RESET", field(capturedAudit(), "actionType"));
+    }
+
     @Test void roleRevocationSetsInactiveAndRecordsOneAuditEvent() throws Exception {
         StaffAccount account = account(9L);
         StaffRoleAssignment reception = new StaffRoleAssignment(account, StaffRole.RECEPTION, 88L);

@@ -1,6 +1,7 @@
 
 package com.gbkhealthcare.patient;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.gbkhealthcare.auth.Doctor;
 import org.hibernate.annotations.JdbcTypeCode;
 import jakarta.persistence.*;
@@ -37,6 +38,10 @@ public class PatientVisit {
 
     @Column(length = 1000)
     private String chiefComplaints;
+
+    @JsonIgnore
+    @Column(name = "patient_reported_complaints", columnDefinition = "TEXT", updatable = false)
+    private String patientReportedComplaints;
 
     @Column(columnDefinition = "TEXT")
     private String presentIllness;
@@ -90,7 +95,7 @@ public class PatientVisit {
     @JoinColumn(name = "assigned_doctor_id")
     private Doctor assignedDoctor;
 
-    @Column(name = "checked_in_by_staff_id")
+    @Column(name = "checked_in_by_staff_id", updatable = false)
     private Long checkedInByStaffId;
 
     @JdbcTypeCode(Types.BIT)
@@ -122,6 +127,16 @@ public class PatientVisit {
     private String checkoutStatus;
     @Column(name = "checkout_completed_at") private LocalDateTime checkoutCompletedAt;
     @Column(name = "checkout_completed_by_staff_id") private Long checkoutCompletedByStaffId;
+
+    public PatientVisit() {}
+
+    PatientVisit(String patientReportedComplaints) {
+        this.patientReportedComplaints = patientReportedComplaints;
+    }
+
+    String getPatientReportedComplaints() {
+        return patientReportedComplaints;
+    }
 
     @PrePersist
     protected void onCreate() {

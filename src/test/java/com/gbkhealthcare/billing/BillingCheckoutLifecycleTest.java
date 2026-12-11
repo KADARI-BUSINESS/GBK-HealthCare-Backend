@@ -73,6 +73,8 @@ class BillingCheckoutLifecycleTest {
         invoice.updateBalances(new BigDecimal("20.00"), BigDecimal.ZERO, LocalDateTime.now());
         assertThrows(ResponseStatusException.class, () -> service.completeCheckout(jwt, 9L));
         verify(visits, never()).save(any());
+        verify(visit, never()).setCheckoutStatus("COMPLETE");
+        assertEquals("PENDING", visit.getCheckoutStatus());
     }
 
     @Test void duplicateCheckoutIsRejected() {

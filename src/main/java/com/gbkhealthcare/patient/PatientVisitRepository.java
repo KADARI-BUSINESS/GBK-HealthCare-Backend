@@ -15,6 +15,21 @@ import java.util.Optional;
 public interface PatientVisitRepository
         extends JpaRepository<PatientVisit, Long> {
 
+    long countByVisitDate(LocalDate visitDate);
+
+    long countByVisitDateAndCheckoutStatus(LocalDate visitDate, String checkoutStatus);
+
+    @Query("""
+            select v from PatientVisit v
+            join fetch v.patient p
+            left join fetch v.assignedDoctor d
+            where v.consultationStatus = 'SIGNED'
+              and v.checkoutStatus = 'PENDING'
+            order by v.emergencyPriority desc, v.createdAt asc, v.id asc
+            """)
+    org.springframework.data.domain.Page<PatientVisit> findStaffOpdPendingCheckout(
+            org.springframework.data.domain.Pageable pageable);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select v from PatientVisit v where v.id = :visitId")
     Optional<PatientVisit> findByIdForBillingUpdate(@Param("visitId") Long visitId);
@@ -22,18 +37,31 @@ public interface PatientVisitRepository
 
     @Query(value = """
             SELECT
-              (SELECT COUNT(*) FROM patients p WHERE p.doctor_account_id = :doctorId) AS total_patients,
-              (SELECT COUNT(*) FROM patient_visits v JOIN patients p ON p.id = v.patient_id
-               WHERE p.doctor_account_id = :doctorId AND v.visit_date = :today) AS todays_visits,
+              (SELECT COUNT(*) FROM patients p
+               WHERE p.doctor_account_id = :doctorId
+                  OR EXISTS (
+                      SELECT 1 FROM patient_visits assigned
+                      WHERE assigned.patient_id = p.id
+                        AND assigned.assigned_doctor_id = :doctorId
+                  )) AS total_patients,
+              (SELECT COUNT(*) FROM patient_visits v
+               WHERE v.assigned_doctor_id = :doctorId
+                 AND v.visit_date = :today) AS todays_visits,
               (SELECT COUNT(*) FROM doctors d WHERE d.enabled = TRUE) AS available_doctors,
               (SELECT COUNT(*) FROM patient_follow_ups f
                JOIN patient_visits v ON v.id = f.visit_id
                JOIN patients p ON p.id = v.patient_id
-               WHERE p.doctor_account_id = :doctorId
+               WHERE (p.doctor_account_id = :doctorId OR v.assigned_doctor_id = :doctorId)
                  AND f.status = 'SCHEDULED' AND f.follow_up_date >= :today) AS pending_follow_ups,
-              (SELECT COUNT(*) FROM patients p WHERE p.doctor_account_id = :doctorId) AS registered_records,
+              (SELECT COUNT(*) FROM patients p
+               WHERE p.doctor_account_id = :doctorId
+                  OR EXISTS (
+                      SELECT 1 FROM patient_visits assigned
+                      WHERE assigned.patient_id = p.id
+                        AND assigned.assigned_doctor_id = :doctorId
+                  )) AS registered_records,
               (SELECT COUNT(*) FROM patient_visits v JOIN patients p ON p.id = v.patient_id
-               WHERE p.doctor_account_id = :doctorId AND (
+               WHERE (p.doctor_account_id = :doctorId OR v.assigned_doctor_id = :doctorId) AND (
                  (v.chief_complaints IS NOT NULL AND TRIM(v.chief_complaints) <> '') OR
                  (v.present_illness IS NOT NULL AND TRIM(v.present_illness) <> '') OR
                  (v.general_examination IS NOT NULL AND TRIM(v.general_examination) <> '') OR
@@ -56,7 +84,7 @@ public interface PatientVisitRepository
             SELECT v.id, p.id, p.fullName, v.visitDate, v.doctor, v.chiefComplaints
             FROM PatientVisit v
             JOIN v.patient p
-            WHERE p.doctorAccount.id = :doctorAccountId
+            WHERE v.assignedDoctor.id = :doctorAccountId
               AND v.visitDate = :visitDate
             ORDER BY v.createdAt DESC, v.id DESC
             """)
@@ -90,6 +118,10 @@ public interface PatientVisitRepository
             Long patientId,
             Long doctorAccountId);
 
+    List<PatientVisit> findByPatient_IdAndAssignedDoctor_IdOrderByVisitDateDesc(
+            Long patientId,
+            Long doctorAccountId);
+
     Optional<PatientVisit> findByIdAndPatient_DoctorAccount_Id(
             Long visitId,
             Long doctorAccountId);
@@ -113,8 +145,10 @@ public interface PatientVisitRepository
     Optional<PatientVisit> findBySourceFollowUp_Id(Long followUpId);
 
     @Query("""
-            select v from PatientVisit v
+            select distinct v from PatientVisit v
             where v.patient.id = :patientId and v.id <> :encounterVisitId and v.createdAt < :before
+              and v.consultationStatus = 'SIGNED' and v.consultationSignedAt is not null
+              and (v.patient.doctorAccount.id = :doctorAccountId or v.assignedDoctor.id = :doctorAccountId)
               and (v.chiefComplaints is not null or v.presentIllness is not null or v.generalExamination is not null
                 or v.heartExamination is not null or v.lungsExamination is not null or v.abdomenExamination is not null
                 or v.rectalExamination is not null or v.temperature is not null or v.pulseRate is not null
@@ -124,6 +158,6 @@ public interface PatientVisitRepository
             """)
     List<PatientVisit> findRelevantClinicalHistory(@Param("patientId") Long patientId,
             @Param("encounterVisitId") Long encounterVisitId, @Param("before") java.time.LocalDateTime before,
-            Pageable pageable);
+            @Param("doctorAccountId") Long doctorAccountId, Pageable pageable);
 }
 

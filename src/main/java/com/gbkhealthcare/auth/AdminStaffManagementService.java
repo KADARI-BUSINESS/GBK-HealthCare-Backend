@@ -32,6 +32,12 @@ public class AdminStaffManagementService {
                 .map(account -> response(account, activeRoles(account.getId()))).toList();
     }
 
+    @Transactional(readOnly = true)
+    public StaffAccountResponse get(Long staffId) {
+        StaffAccount account = requireAccount(staffId);
+        return response(account, activeRoles(staffId));
+    }
+
     @Transactional
     public StaffAccountResponse create(StaffCreateRequest request, Long adminId, String adminEmail) {
         requireAdmin(adminId, adminEmail);
@@ -41,7 +47,7 @@ public class AdminStaffManagementService {
         if (accounts.existsByEmailIgnoreCase(email)) throw new ResponseStatusException(HttpStatus.CONFLICT, "A staff account with this email already exists.");
         StaffAccount account = new StaffAccount(); account.setEmail(email); account.setFullName(request.fullName().trim());
         account.setMobileNumber(request.mobileNumber() == null || request.mobileNumber().isBlank() ? null : request.mobileNumber().trim());
-        account.setPasswordHash(passwords.encode(request.temporaryPassword())); account.setEnabled(true);
+        account.setPasswordHash(passwords.encode(request.temporaryPassword())); account.setEnabled(request.enabled() == null || request.enabled());
         try { accounts.saveAndFlush(account); }
         catch (DataIntegrityViolationException exception) { throw new ResponseStatusException(HttpStatus.CONFLICT, "A staff account with this email already exists."); }
         for (StaffRole role : request.roles()) {
@@ -53,10 +59,49 @@ public class AdminStaffManagementService {
     }
 
     @Transactional
+    public StaffAccountResponse update(Long staffId, StaffUpdateRequest request, Long adminId, String adminEmail) {
+        requireAdmin(adminId, adminEmail);
+        StaffAccount account = requireAccountForUpdate(staffId);
+        String email = request.email().trim().toLowerCase(Locale.ROOT);
+        if (!account.getEmail().equalsIgnoreCase(email) && accounts.existsByEmailIgnoreCase(email))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "A staff account with this email already exists.");
+        account.setEmail(email);
+        account.setFullName(request.fullName().trim());
+        account.setMobileNumber(request.mobileNumber().trim());
+        try {
+            accounts.saveAndFlush(account);
+        } catch (DataIntegrityViolationException exception) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "A staff account with this email already exists.");
+        }
+        Set<StaffRole> roles = updateRoles(account, staffId, request.roles(), adminId, adminEmail);
+        sessions.revokeAll(staffId);
+        record(adminId, adminEmail, staffId, "ACCOUNT_UPDATED", "Staff account details updated");
+        return response(account, roles);
+    }
+
+    @Transactional
+    public StaffAccountResponse resetPassword(Long staffId, StaffPasswordResetRequest request, Long adminId, String adminEmail) {
+        requireAdmin(adminId, adminEmail);
+        StaffAccount account = requireAccountForUpdate(staffId);
+        if (request.newPassword().getBytes(StandardCharsets.UTF_8).length > 72)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Password exceeds the BCrypt input limit.");
+        account.setPasswordHash(passwords.encode(request.newPassword()));
+        accounts.save(account);
+        sessions.revokeAll(staffId);
+        record(adminId, adminEmail, staffId, "PASSWORD_RESET", "Staff password reset by Admin");
+        return response(account, activeRoles(staffId));
+    }
+
+    @Transactional
     public StaffAccountResponse setRoles(Long staffId, StaffRolesRequest request, Long adminId, String adminEmail) {
         requireAdmin(adminId, adminEmail);
         StaffAccount account = requireAccountForUpdate(staffId);
-        Set<StaffRole> desired = request.roles();
+        Set<StaffRole> roles = updateRoles(account, staffId, request.roles(), adminId, adminEmail);
+        sessions.revokeAll(staffId);
+        return response(account, roles);
+    }
+
+    private Set<StaffRole> updateRoles(StaffAccount account, Long staffId, Set<StaffRole> desired, Long adminId, String adminEmail) {
         try {
             for (StaffRole role : StaffRole.values()) {
                 StaffRoleAssignment row = assignments.findByStaff_IdAndRole(staffId, role).orElse(null);
@@ -77,8 +122,7 @@ public class AdminStaffManagementService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Staff roles changed concurrently. Reload the account and retry.");
         }
-        sessions.revokeAll(staffId);
-        return response(account, activeRoles(staffId));
+        return activeRoles(staffId);
     }
 
     @Transactional

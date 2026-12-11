@@ -28,6 +28,12 @@ class AdminStaffControllerSecurityTest {
         when(jwtDecoder.decode("staff-token")).thenReturn(jwt("staff-token", "STAFF"));
         mockMvc.perform(get("/api/admin/staff").header("Authorization", "Bearer doctor-token")).andExpect(status().isForbidden());
         mockMvc.perform(get("/api/admin/staff").header("Authorization", "Bearer staff-token")).andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/admin/staff").header("Authorization", "Bearer doctor-token")
+                .contentType("application/json").content("{\"fullName\":\"Test\",\"email\":\"staff@example.test\",\"mobileNumber\":\"9876543210\",\"temporaryPassword\":\"unique-temporary-secret\",\"roles\":[\"RECEPTION\"]}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/admin/staff").header("Authorization", "Bearer staff-token")
+                .contentType("application/json").content("{\"fullName\":\"Test\",\"email\":\"staff@example.test\",\"mobileNumber\":\"9876543210\",\"temporaryPassword\":\"unique-temporary-secret\",\"roles\":[\"RECEPTION\"]}"))
+                .andExpect(status().isForbidden());
         verifyNoInteractions(adminStaff);
     }
     @Test void doctorAndAdminTokensCannotAccessStaffProfile() throws Exception {
@@ -44,6 +50,30 @@ class AdminStaffControllerSecurityTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$[0].roles.length()").value(2))
                 .andExpect(jsonPath("$[0].passwordHash").doesNotExist()).andExpect(jsonPath("$[0].accessToken").doesNotExist())
                 .andExpect(jsonPath("$[0].refreshToken").doesNotExist());
+    }
+    @Test void adminCanUseStaffDetailEditStatusAndPasswordResetRoutes() throws Exception {
+        when(jwtDecoder.decode("admin-token")).thenReturn(jwt("admin-token", "ADMIN"));
+        StaffAccountResponse response = new StaffAccountResponse(7L, "Staff One", "staff@example.test", "9876543210",
+                Set.of(StaffRole.RECEPTION), true, java.time.Instant.parse("2026-11-17T00:00:00Z"));
+        when(adminStaff.get(7L)).thenReturn(response);
+        when(adminStaff.update(eq(7L), any(StaffUpdateRequest.class), eq(88L), eq("user@example.test"))).thenReturn(response);
+        when(adminStaff.setEnabled(eq(7L), any(StaffStatusRequest.class), eq(88L), eq("user@example.test"))).thenReturn(response);
+        when(adminStaff.resetPassword(eq(7L), any(StaffPasswordResetRequest.class), eq(88L), eq("user@example.test"))).thenReturn(response);
+        String adminHeader = "Bearer admin-token";
+
+        mockMvc.perform(get("/api/admin/staff/7").header("Authorization", adminHeader)).andExpect(status().isOk());
+        mockMvc.perform(put("/api/admin/staff/7").header("Authorization", adminHeader).contentType("application/json")
+                .content("{\"fullName\":\"Staff One\",\"email\":\"staff@example.test\",\"mobileNumber\":\"9876543210\",\"roles\":[\"RECEPTION\"]}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(patch("/api/admin/staff/7/status").header("Authorization", adminHeader).contentType("application/json")
+                .content("{\"enabled\":false}")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/admin/staff/7/reset-password").header("Authorization", adminHeader).contentType("application/json")
+                .content("{\"newPassword\":\"another-unique-secret\"}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.passwordHash").doesNotExist());
+        verify(adminStaff).get(7L);
+        verify(adminStaff).update(eq(7L), any(StaffUpdateRequest.class), eq(88L), eq("user@example.test"));
+        verify(adminStaff).setEnabled(eq(7L), any(StaffStatusRequest.class), eq(88L), eq("user@example.test"));
+        verify(adminStaff).resetPassword(eq(7L), any(StaffPasswordResetRequest.class), eq(88L), eq("user@example.test"));
     }
     private static Jwt jwt(String value, String scope) {
         Jwt.Builder builder = Jwt.withTokenValue(value).header("alg", "HS256").subject("user@example.test").claim("scope", scope);

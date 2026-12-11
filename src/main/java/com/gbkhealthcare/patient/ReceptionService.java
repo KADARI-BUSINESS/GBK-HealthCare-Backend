@@ -5,6 +5,7 @@ import com.gbkhealthcare.auth.DoctorRepository;
 import com.gbkhealthcare.auth.StaffAccount;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -51,6 +52,40 @@ public class ReceptionService {
         }
         return patients.searchForReception(patientId, query, PageRequest.of(0, SEARCH_LIMIT)).stream()
                 .map(ReceptionPatientSummary::from).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public ReceptionPatientDirectoryPage patientDirectory(String rawQuery, int page, int size, String sort, String direction) {
+        String query = rawQuery.trim();
+        if (query.length() > 120) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Directory search must be at most 120 characters.");
+        }
+        if (!List.of(10, 20, 50).contains(size) || page < 0 || page > Integer.MAX_VALUE / size) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid directory page or page size.");
+        }
+        String field = switch (sort) {
+            case "patientId" -> "id";
+            case "fullName", "age", "gender" -> sort;
+            case "mobileNumber" -> "phone";
+            case "registeredVisitDate" -> "visitDate";
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported directory sort field.");
+        };
+        Sort.Direction order = switch (direction) {
+            case "asc" -> Sort.Direction.ASC;
+            case "desc" -> Sort.Direction.DESC;
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid directory sort direction.");
+        };
+        Sort sorting = Sort.by(order, field);
+        if (!"id".equals(field)) sorting = sorting.and(Sort.by("id"));
+        Long patientId = query.matches("[0-9]{1,18}") ? Long.valueOf(query) : null;
+        var result = patients.findReceptionDirectory(patientId, query, PageRequest.of(page, size, sorting));
+        var records = result.getContent().stream()
+                .map(row -> new ReceptionPatientDirectoryPage.PatientRow(row.getPatientId(), row.getFullName(),
+                        row.getAge(), row.getGender(), row.getMobileNumber(), row.getRegisteredVisitDate()))
+                .toList();
+        long totalRegistered = query.isEmpty() ? result.getTotalElements() : patients.count();
+        return new ReceptionPatientDirectoryPage(records, result.getTotalElements(), result.getTotalPages(),
+                result.getNumber(), totalRegistered);
     }
 
     @Transactional(readOnly = true)
@@ -133,7 +168,7 @@ public class ReceptionService {
         String requestKey = normalizeRequestKey(request.requestKey());
         PatientVisit previous = visits.findByCheckInRequestKey(requestKey).orElse(null);
         if (previous != null) {
-            if (!sameRequest(previous, request)) {
+            if (!Objects.equals(previous.getCheckedInByStaffId(), actor.getId()) || !sameRequest(previous, request)) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "This check-in request key was already used for another request.");
             }
             NursingQueueEntry priorQueue = nursingQueue.findByVisit_Id(previous.getId())
@@ -178,7 +213,7 @@ public class ReceptionService {
 
         LocalDate visitDate = newPatient ? patient.getVisitDate() : LocalDate.now(CLINIC_ZONE);
         Integer currentMax = visits.findMaxVisitNumberByPatientId(patient.getId());
-        PatientVisit visit = new PatientVisit();
+        PatientVisit visit = new PatientVisit(request.normalizedPatientReportedComplaints());
         visit.setPatient(patient);
         visit.setVisitNumber((currentMax == null ? 0 : currentMax) + 1);
         visit.setVisitDate(visitDate);
@@ -209,6 +244,24 @@ public class ReceptionService {
         }
     }
 
+    @Transactional(readOnly = true)
+    public ReceptionCheckInReceipt checkInReceipt(java.util.UUID requestKey, StaffAccount actor) {
+        if (actor == null || actor.getId() == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Active Reception staff identity is required.");
+        }
+        PatientVisit visit = visits.findByCheckInRequestKey(requestKey.toString())
+                .filter(candidate -> Objects.equals(candidate.getCheckedInByStaffId(), actor.getId()))
+                .orElseThrow(ReceptionService::unconfirmedReceipt);
+        NursingQueueEntry queue = nursingQueue.findByVisit_Id(visit.getId())
+                .orElseThrow(ReceptionService::unconfirmedReceipt);
+        return new ReceptionCheckInReceipt(visit.getPatient().getFullName(), visit.getId(), visit.getVisitNumber(),
+                visit.getAssignedDoctor().getFullName(), queue.getStatus());
+    }
+
+    private static ResponseStatusException unconfirmedReceipt() {
+        return new ResponseStatusException(HttpStatus.NOT_FOUND, "Check-in receipt could not be confirmed.");
+    }
+
     private static void copyInitialClinicalValues(PatientController.PatientRequest request, PatientVisit visit) {
         visit.setChiefComplaints(blankToNull(request.chiefComplaints));
         visit.setPresentIllness(blankToNull(request.presentIllness));
@@ -227,16 +280,35 @@ public class ReceptionService {
     private static boolean sameRequest(PatientVisit visit, ReceptionCheckInRequest request) {
         if (visit.getEncounterType() != request.encounterType()
                 || !Objects.equals(visit.getAssignedDoctor().getId(), request.assignedDoctorId())
+                || !Objects.equals(visit.getPatientReportedComplaints(), request.normalizedPatientReportedComplaints())
                 || visit.isEmergencyPriority() != request.emergencyPriority()
                 || !Objects.equals(visit.getEmergencyNote(), request.emergencyPriority() ? clean(request.emergencyNote()) : null)
                 || !Objects.equals(visit.getSourceFollowUp() == null ? null : visit.getSourceFollowUp().getId(), request.followUpId())) return false;
         if (request.patientId() != null) return Objects.equals(visit.getPatient().getId(), request.patientId());
         PatientController.PatientRequest candidate = request.newPatient();
         return candidate != null
-                && visit.getPatient().getFullName().equals(candidate.fullName.trim())
-                && visit.getPatient().getPhone().equals(candidate.phone.trim())
-                && visit.getPatient().getAge().equals(candidate.age)
-                && visit.getPatient().getGender().equals(candidate.gender);
+                && Objects.equals(visit.getPatient().getFullName(), candidate.fullName.trim())
+                && Objects.equals(visit.getPatient().getPhone(), candidate.phone.trim())
+                && Objects.equals(visit.getPatient().getAge(), candidate.age)
+                && Objects.equals(visit.getPatient().getGender(), candidate.gender)
+                && Objects.equals(visit.getVisitDate(), candidate.visitDate)
+                && Objects.equals(clean(visit.getPatient().getEmail()), clean(candidate.email))
+                && sameInitialClinicalValues(visit, candidate);
+    }
+
+    private static boolean sameInitialClinicalValues(PatientVisit visit, PatientController.PatientRequest candidate) {
+        return Objects.equals(clean(visit.getChiefComplaints()), clean(candidate.chiefComplaints))
+                && Objects.equals(clean(visit.getPresentIllness()), clean(candidate.presentIllness))
+                && Objects.equals(clean(visit.getGeneralExamination()), clean(candidate.generalExamination))
+                && Objects.equals(clean(visit.getHeartExamination()), clean(candidate.heartExamination))
+                && Objects.equals(clean(visit.getLungsExamination()), clean(candidate.lungsExamination))
+                && Objects.equals(clean(visit.getAbdomenExamination()), clean(candidate.abdomenExamination))
+                && Objects.equals(clean(visit.getRectalExamination()), clean(candidate.rectalExamination))
+                && Objects.equals(visit.getTemperature(), candidate.temperature)
+                && Objects.equals(visit.getPulseRate(), candidate.pulseRate)
+                && Objects.equals(visit.getSpo2(), candidate.spo2)
+                && Objects.equals(visit.getBpSystolic(), candidate.bpSystolic)
+                && Objects.equals(visit.getBpDiastolic(), candidate.bpDiastolic);
     }
 
     private static String normalizeRequestKey(String value) {

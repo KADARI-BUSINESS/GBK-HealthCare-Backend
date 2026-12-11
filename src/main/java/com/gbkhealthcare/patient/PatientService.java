@@ -93,14 +93,13 @@ public class PatientService {
         String normalizedSearch = search == null || search.isBlank()
                 ? null
                 : search.trim();
-        String normalizedGender = gender == null || gender.isBlank()
-                ? null
-                : gender;
+        String normalizedGender = normalizeGenderFilter(gender);
         PageRequest pageable = PageRequest.of(page, size);
         Page<Patient> result = patientRepository.findPageByDoctorAndFilters(
                 doctorAccountId,
                 normalizedSearch,
                 normalizedGender,
+                parsePatientId(normalizedSearch),
                 pageable);
 
         return PatientPageResponse.from(result);
@@ -115,9 +114,7 @@ public class PatientService {
         String normalizedSearch = search == null || search.isBlank()
                 ? null
                 : search.trim();
-        String normalizedGender = gender == null || gender.isBlank()
-                ? null
-                : gender;
+        String normalizedGender = normalizeGenderFilter(gender);
 
         outputStream.write(new byte[] {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF});
         writeCsvLine(outputStream, CSV_HEADERS);
@@ -126,7 +123,8 @@ public class PatientService {
         List<PatientCsvRow> batch;
         do {
             batch = patientRepository.findCsvExportBatch(
-                    doctorAccountId, afterId, normalizedSearch, normalizedGender);
+                    doctorAccountId, afterId, normalizedSearch, normalizedGender,
+                    parsePatientId(normalizedSearch));
             for (PatientCsvRow row : batch) {
                 writeCsvLine(outputStream, new String[] {
                         value(row.getId()), safeText(row.getFullName()), value(row.getAge()),
@@ -142,6 +140,24 @@ public class PatientService {
 
     private static String value(Object value) {
         return value == null ? "" : value.toString();
+    }
+
+    private static String normalizeGenderFilter(String gender) {
+        return gender == null || gender.isBlank() || "All".equals(gender)
+                ? null
+                : gender;
+    }
+
+    private static Long parsePatientId(String search) {
+        if (search == null || search.isEmpty()
+                || !search.chars().allMatch(character -> character >= '0' && character <= '9')) {
+            return null;
+        }
+        try {
+            return Long.valueOf(search);
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     private static String safeText(String value) {
@@ -195,7 +211,7 @@ public class PatientService {
             Long doctorAccountId) {
 
         return patientRepository
-                .findByIdAndDoctorAccount_Id(
+                .findByIdVisibleToDoctor(
                         patientId,
                         doctorAccountId)
                 .orElseThrow(() -> new PatientNotFoundException(patientId));

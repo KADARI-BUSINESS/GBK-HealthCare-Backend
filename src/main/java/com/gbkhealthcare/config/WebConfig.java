@@ -26,7 +26,7 @@ public class WebConfig implements WebMvcConfigurer {
                         "PUT",
                         "DELETE",
                         "OPTIONS")
-                .allowedHeaders("Authorization", "Content-Type", "Accept", "X-XSRF-TOKEN")
+                .allowedHeaders("Authorization", "Content-Type", "Accept", "X-XSRF-TOKEN", "Idempotency-Key")
                 .maxAge(3600);
     }
 }
