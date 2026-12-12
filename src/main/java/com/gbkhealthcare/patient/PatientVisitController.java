@@ -23,12 +23,14 @@ public class PatientVisitController {
 
     private final PatientVisitService patientVisitService;
     private final DoctorRepository doctorRepository;
+    private final PatientVisitHistoryService history;
 
     public PatientVisitController(
             PatientVisitService patientVisitService,
-            DoctorRepository doctorRepository) {
+            DoctorRepository doctorRepository, PatientVisitHistoryService history) {
         this.patientVisitService = patientVisitService;
         this.doctorRepository = doctorRepository;
+        this.history = history;
     }
 
     @PostMapping("/patients/{patientId}/visits")
@@ -66,11 +68,7 @@ public class PatientVisitController {
             @AuthenticationPrincipal Jwt jwt) {
         Doctor doctor = getAuthenticatedDoctor(jwt);
         try {
-            return patientVisitService
-                    .getVisitsByPatientIdForDoctor(patientId, doctor.getId())
-                    .stream()
-                    .map(VisitResponse::from)
-                    .toList();
+            return history.getVisits(patientId, doctor.getId());
         } catch (PatientNotFoundException e) {
             throw new ResponseStatusException(
                     HttpStatus.NOT_FOUND, "Patient not found.");
@@ -139,9 +137,15 @@ public class PatientVisitController {
             String doctor,
             String diagnosis,
             String treatmentPlan,
-            LocalDateTime createdAt) {
+            LocalDateTime createdAt,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            PatientVisitHistoryService.ClinicalHistory clinicalHistory) {
 
         public static VisitResponse from(PatientVisit visit) {
+            return from(visit, null);
+        }
+
+        static VisitResponse from(PatientVisit visit, PatientVisitHistoryService.ClinicalHistory clinicalHistory) {
             return new VisitResponse(
                     visit.getId(),
                     visit.getVisitNumber(),
@@ -164,7 +168,7 @@ public class PatientVisitController {
                     visit.getDoctor(),
                     visit.getDiagnosis(),
                     visit.getTreatmentPlan(),
-                    visit.getCreatedAt());
+                    visit.getCreatedAt(), clinicalHistory);
         }
     }
 

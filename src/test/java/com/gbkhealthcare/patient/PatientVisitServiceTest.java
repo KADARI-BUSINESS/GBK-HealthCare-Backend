@@ -148,7 +148,7 @@ class PatientVisitServiceTest {
         when(doctors.findByEmailIgnoreCase("fixture@example.invalid")).thenReturn(Optional.of(doctor));
         Jwt jwt = Jwt.withTokenValue("fixture").header("alg", "HS256")
                 .subject("fixture@example.invalid").build();
-        PatientVisitController controller = new PatientVisitController(service, doctors);
+        PatientVisitController controller = new PatientVisitController(service, doctors, null);
         when(visitRepository.findById(22L))
                 .thenReturn(Optional.of(visit(22L, patientOwnedBy(2L), 2L)));
         when(visitRepository.findById(99L)).thenReturn(Optional.empty());
