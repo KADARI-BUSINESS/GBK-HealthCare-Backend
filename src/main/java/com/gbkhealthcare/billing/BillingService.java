@@ -134,9 +134,27 @@ public class BillingService {
                 LocalDateTime at = now();
                 List<BillingInvoiceLine> lineItems = new ArrayList<>();
                 BigDecimal subtotal = BigDecimal.ZERO, tax = BigDecimal.ZERO;
+                Set<Long> selectedServiceIds = new HashSet<>();
+                boolean consultationSelected = false;
+                if (request.discountAmount() == null || request.discountAmount().signum() < 0
+                                || request.discountAmount().stripTrailingZeros().scale() > 0)
+                        throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                                        "Discount must be a non-negative whole-rupee amount.");
+                if (request.lines() == null || request.lines().isEmpty())
+                        throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                                        "Select at least one configured service.");
                 for (InvoiceLineRequest r : request.lines()) {
+                        if (r == null || r.serviceId() == null || !selectedServiceIds.add(r.serviceId()))
+                                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                                                "Each service may be selected only once.");
                         BillableService s = services.findById(r.serviceId()).filter(BillableService::isActive)
                                         .orElseThrow(() -> notFound("Active billable service not found."));
+                        boolean consultation = "CONSULTATION".equals(s.getCategory());
+                        validateQuantity(r.quantity(), consultation);
+                        if (consultation && consultationSelected)
+                                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                                                "Select only one consultation fee.");
+                        consultationSelected |= consultation;
                         BillableServicePrice p = prices.findTopByService_IdOrderByVersionDesc(s.getId())
                                         .orElseThrow(() -> conflict("Billable service has no configured price."));
                         BillingInvoiceLine line = new BillingInvoiceLine(s, p, r.quantity());
@@ -164,6 +182,7 @@ public class BillingService {
                 StaffAccount actor = staffAccess.requireRole(jwt, StaffRole.CHECKOUT);
                 BillingInvoice i = lock(id);
                 LocalDateTime at = now();
+                validateStoredQuantities(i);
                 try {
                         i.issue();
                 } catch (IllegalStateException e) {
@@ -203,6 +222,7 @@ public class BillingService {
                                 throw conflict("Idempotency-Key was already used with different payment details.");
                         return response(i);
                 }
+                validateStoredQuantities(i);
                 if (!List.of(BillingInvoice.Status.ISSUED, BillingInvoice.Status.PARTIALLY_PAID)
                                 .contains(i.getStatus()))
                         throw conflict("Payment can be recorded only against an issued invoice with a balance.");
@@ -476,6 +496,8 @@ public class BillingService {
                 }
                 if ("COMPLETE".equals(visit.getCheckoutStatus()))
                         blockers.add("Checkout has already been completed.");
+                else if (!"PENDING".equals(visit.getCheckoutStatus()))
+                        blockers.add("Checkout must be pending.");
                 return blockers;
         }
 
@@ -495,6 +517,28 @@ public class BillingService {
 
         private static String receiptNumber() {
                 return "REC-" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
+        }
+
+        private static void validateStoredQuantities(BillingInvoice invoice) {
+                boolean consultationSelected = false;
+                for (BillingInvoiceLine line : invoice.getLines()) {
+                        boolean consultation = line.isConsultationService();
+                        validateQuantity(line.getQuantity(), consultation);
+                        if (consultation && consultationSelected)
+                                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                                                "Invoice contains multiple consultation fees. Review the bill before proceeding.");
+                        consultationSelected |= consultation;
+                }
+        }
+
+        static void validateQuantity(BigDecimal quantity, boolean consultation) {
+                if (quantity == null || quantity.signum() <= 0
+                                || quantity.stripTrailingZeros().scale() > 0
+                                || quantity.compareTo(new BigDecimal("999999")) > 0
+                                || (consultation && quantity.compareTo(BigDecimal.ONE) != 0))
+                        throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                                        consultation ? "Consultation quantity must be exactly one."
+                                                        : "Service quantity must be a positive whole number.");
         }
 
         private static BigDecimal money(BigDecimal v) {

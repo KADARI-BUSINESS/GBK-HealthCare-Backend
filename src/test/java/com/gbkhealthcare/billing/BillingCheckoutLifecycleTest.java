@@ -59,7 +59,12 @@ class BillingCheckoutLifecycleTest {
     }
 
     @Test void checkoutCompletesOnlyAfterSignedConsultationAndZeroBalanceAndAuditsActor() {
-        service.completeCheckout(jwt, 9L);
+        doAnswer(call -> {
+            when(visit.getCheckoutStatus()).thenReturn("COMPLETE");
+            return null;
+        }).when(visit).setCheckoutStatus("COMPLETE");
+        assertEquals("COMPLETE", service.completeCheckout(jwt, 9L).checkoutStatus());
+        assertThrows(ResponseStatusException.class, () -> service.completeCheckout(jwt, 9L));
         verify(visit).setCheckoutStatus("COMPLETE"); verify(visit).setCheckoutCompletedAt(any(LocalDateTime.class));
         verify(visit).setCheckoutCompletedByStaffId(14L); verify(visits).save(visit);
         verify(audit).save(argThat(e -> e.getActionType().equals("CHECKOUT_COMPLETED") && e.getActorId().equals(14L)));

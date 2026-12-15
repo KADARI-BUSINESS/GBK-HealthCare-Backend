@@ -14,6 +14,15 @@ import org.springframework.data.domain.Pageable;
 public interface NursingQueueEntryRepository extends JpaRepository<NursingQueueEntry, Long> {
     Optional<NursingQueueEntry> findByVisit_Id(Long visitId);
 
+    // Current locking read, after the patient row is locked during Reception check-in.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT q FROM NursingQueueEntry q
+            WHERE q.visit.patient.id = :patientId AND q.visit.assignedDoctor.id = :doctorId
+              AND (q.visit.checkoutStatus IS NULL OR q.visit.checkoutStatus <> 'COMPLETE')
+            """)
+    List<NursingQueueEntry> findUnfinishedCheckIns(@Param("patientId") Long patientId, @Param("doctorId") Long doctorId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT q FROM NursingQueueEntry q WHERE q.id = :id")
     Optional<NursingQueueEntry> findByIdForUpdate(@Param("id") Long id);

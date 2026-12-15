@@ -194,8 +194,27 @@ public class ReceptionService {
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Patient not found."));
         }
 
+        if (!newPatient) {
+            // The patient lock serializes check-ins for this patient. Preserve same-key replay
+            // even if another request committed after the first receipt lookup.
+            var unfinished = nursingQueue.findUnfinishedCheckIns(patient.getId(), assignedDoctor.getId());
+            for (NursingQueueEntry entry : unfinished) {
+                PatientVisit activeVisit = entry.getVisit();
+                if (Objects.equals(activeVisit.getCheckInRequestKey(), requestKey)) {
+                    if (!Objects.equals(activeVisit.getCheckedInByStaffId(), actor.getId()) || !sameRequest(activeVisit, request)) {
+                        throw new ResponseStatusException(HttpStatus.CONFLICT, "This check-in request key was already used for another request.");
+                    }
+                    return ReceptionCheckInResponse.from(activeVisit, entry);
+                }
+            }
+            if (!unfinished.isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                        "This patient already has an unfinished visit with this Doctor. Use the existing visit or complete its checkout first.");
+            }
+        }
+
         PatientFollowUp sourceFollowUp = null;
-        if (request.encounterType() == EncounterType.FOLLOW_UP) {
+        if (request.encounterType() == EncounterType.FOLLOW_UP && request.followUpId() != null) {
             sourceFollowUp = followUps.findByIdForReceptionCheckIn(request.followUpId())
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Scheduled follow-up not found."));
             if (!Objects.equals(sourceFollowUp.getVisit().getPatient().getId(), patient.getId())) {

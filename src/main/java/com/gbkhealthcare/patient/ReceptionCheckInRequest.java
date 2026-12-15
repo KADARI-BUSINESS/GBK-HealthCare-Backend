@@ -40,10 +40,10 @@ public record ReceptionCheckInRequest(
         return (patientId != null) != (newPatient != null);
     }
 
-    @AssertTrue(message = "New patients must start a New Visit; Follow-up Visits require a scheduled follow-up.")
+    @AssertTrue(message = "New patients must start a New Visit; only Follow-up Visits can link a scheduled follow-up.")
     public boolean isVisitTypeValid() {
         if (newPatient != null) return encounterType == EncounterType.NEW && followUpId == null;
-        return encounterType == EncounterType.FOLLOW_UP ? followUpId != null : followUpId == null;
+        return encounterType == EncounterType.FOLLOW_UP || followUpId == null;
     }
 
     @AssertTrue(message = "An emergency note can only be supplied for emergency-priority visits.")

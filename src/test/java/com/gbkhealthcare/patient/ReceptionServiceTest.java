@@ -225,6 +225,58 @@ class ReceptionServiceTest {
                 && event.getActorId().equals(33L) && event.getEncounterId().equals(54L)));
     }
 
+    @Test void walkInFollowUpCreatesVisitWithoutLinkingOrChangingAppointments() {
+        Patient patient = patient(12L);
+        when(visits.findByCheckInRequestKey(anyString())).thenReturn(Optional.empty());
+        when(doctors.findById(7L)).thenReturn(Optional.of(doctor));
+        when(patients.findByIdForUpdate(12L)).thenReturn(Optional.of(patient));
+        when(visits.findMaxVisitNumberByPatientId(12L)).thenReturn(2);
+        when(visits.saveAndFlush(any(PatientVisit.class))).thenAnswer(invocation -> {
+            PatientVisit saved = invocation.getArgument(0); saved.setId(56L); return saved;
+        });
+        when(queue.saveAndFlush(any(NursingQueueEntry.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        ReceptionCheckInRequest request = new ReceptionCheckInRequest(EncounterType.FOLLOW_UP, 7L,
+                "00000000-0000-4000-8000-000000000010", 12L, null, null, true, "Synthetic urgency", "Synthetic follow-up");
+        ReceptionCheckInResponse result = service.checkIn(request, actor);
+        assertEquals(EncounterType.FOLLOW_UP, result.encounterType());
+        assertNull(result.sourceFollowUpId());
+        assertEquals(3, result.visitNumber());
+        assertTrue(result.emergencyPriority());
+        assertEquals("WAITING", result.nursingQueueStatus());
+        verifyNoInteractions(followUps, followUpAudit);
+        verify(queue).saveAndFlush(any(NursingQueueEntry.class));
+    }
+
+    @Test void duplicateUnfinishedVisitWithSameDoctorIsRejectedBeforeCreatingVisit() {
+        Patient patient = patient(12L);
+        when(visits.findByCheckInRequestKey(anyString())).thenReturn(Optional.empty());
+        when(doctors.findById(7L)).thenReturn(Optional.of(doctor));
+        when(patients.findByIdForUpdate(12L)).thenReturn(Optional.of(patient));
+        PatientVisit existing = new PatientVisit(); existing.setId(57L); existing.setPatient(patient);
+        existing.setAssignedDoctor(doctor); existing.setCheckInRequestKey("00000000-0000-4000-8000-000000000011");
+        when(queue.findUnfinishedCheckIns(12L, 7L)).thenReturn(List.of(new NursingQueueEntry(existing)));
+        ReceptionCheckInRequest request = new ReceptionCheckInRequest(EncounterType.FOLLOW_UP, 7L,
+                "00000000-0000-4000-8000-000000000012", 12L, null, null, false, null, null);
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, assertThrows(ResponseStatusException.class,
+                () -> service.checkIn(request, actor)).getStatusCode());
+        verify(visits, never()).saveAndFlush(any());
+        verify(queue, never()).saveAndFlush(any());
+        verifyNoInteractions(followUps, followUpAudit);
+    }
+
+    @Test void validationAllowsWalkInOnlyForExistingPatientAndRejectsAppointmentOnNewVisit() {
+        String key = "00000000-0000-4000-8000-000000000013";
+        try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+            var validator = factory.getValidator();
+            assertTrue(validator.validate(new ReceptionCheckInRequest(EncounterType.FOLLOW_UP, 7L,
+                    key, 12L, null, null, false, null, null)).isEmpty());
+            assertTrue(validator.validate(new ReceptionCheckInRequest(EncounterType.NEW, 7L,
+                    key, 12L, null, 91L, false, null, null)).stream().anyMatch(v -> v.getPropertyPath().toString().equals("visitTypeValid")));
+            assertTrue(validator.validate(new ReceptionCheckInRequest(EncounterType.FOLLOW_UP, 7L,
+                    key, null, newPatientRequest().newPatient(), null, false, null, null)).stream().anyMatch(v -> v.getPropertyPath().toString().equals("visitTypeValid")));
+        }
+    }
+
     @Test void replayedRequestReturnsOriginalCheckInWithoutCreatingAnotherVisit() {
         Patient patient = patient(12L);
         PatientVisit prior = new PatientVisit(); prior.setId(52L); prior.setPatient(patient); prior.setAssignedDoctor(doctor);

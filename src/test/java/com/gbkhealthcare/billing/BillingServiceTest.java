@@ -18,4 +18,28 @@ class BillingServiceTest {
  @Test void malformedIdempotencyKeyIsRejectedBeforeInvoiceLookup(){ResponseStatusException error=assertThrows(ResponseStatusException.class,()->billing.recordPayment(jwt,3L,new PaymentRequest(new BigDecimal("5.00"),BillingPayment.Method.CASH,null,null),"not-a-uuid"));assertEquals(400,error.getStatusCode().value());verifyNoInteractions(invoices);}
  @Test void invoiceIssueAndPaymentEntitiesKeepAppendOnlyState(){BillingInvoice invoice=new BillingInvoice(visit,"GBK-TEST",new BigDecimal("50.00"),BigDecimal.ZERO,BigDecimal.ZERO,12L,LocalDateTime.now());invoice.issue();assertEquals(BillingInvoice.Status.ISSUED,invoice.getStatus());assertThrows(IllegalStateException.class,invoice::issue);}
  @Test void outstandingBalanceTracksPartialAndFullPayments(){BillingInvoice invoice=new BillingInvoice(visit,"GBK-BALANCE",new BigDecimal("100.00"),BigDecimal.ZERO,BigDecimal.ZERO,12L,LocalDateTime.now());invoice.issue();invoice.updateBalances(new BigDecimal("35.00"),new BigDecimal("0.00"),LocalDateTime.now());assertEquals(new BigDecimal("35.00"),invoice.getPaidAmount());assertEquals(new BigDecimal("65.00"),invoice.getOutstandingAmount());assertEquals(BillingInvoice.Status.PARTIALLY_PAID,invoice.getStatus());invoice.updateBalances(new BigDecimal("100.00"),new BigDecimal("0.00"),LocalDateTime.now());assertEquals(BigDecimal.ZERO.setScale(2),invoice.getOutstandingAmount());assertEquals(BillingInvoice.Status.PAID,invoice.getStatus());}
+
+ @Test void rejectsFractionalConsultationBeforeSavingInvoice(){
+  when(visits.findByIdForBillingUpdate(25L)).thenReturn(Optional.of(visit));
+  BillableService configured=mock(BillableService.class);
+  when(configured.isActive()).thenReturn(true);
+  when(configured.getCategory()).thenReturn("CONSULTATION");
+  when(services.findById(8L)).thenReturn(Optional.of(configured));
+  assertThrows(ResponseStatusException.class,()->billing.createInvoice(jwt,25L,new InvoiceCreateRequest(List.of(new InvoiceLineRequest(8L,new BigDecimal("1.01"))),BigDecimal.ZERO)));
+  verify(invoices,never()).save(any());
+ }
+ @Test void rejectsMultipleConsultationUnits(){
+  assertThrows(ResponseStatusException.class,()->BillingService.validateQuantity(new BigDecimal("2"),true));
+  assertDoesNotThrow(()->BillingService.validateQuantity(new BigDecimal("1.00"),true));
+ }
+ @Test void rejectsFractionalAndNonPositiveServiceQuantities(){
+  for(String quantity:List.of("1.03","0","-1","1000000"))
+   assertThrows(ResponseStatusException.class,()->BillingService.validateQuantity(new BigDecimal(quantity),false));
+  assertDoesNotThrow(()->BillingService.validateQuantity(new BigDecimal("2.00"),false));
+ }
+ @Test void rejectsFractionalDiscountBeforeSavingInvoice(){
+  when(visits.findByIdForBillingUpdate(25L)).thenReturn(Optional.of(visit));
+  assertThrows(ResponseStatusException.class,()->billing.createInvoice(jwt,25L,new InvoiceCreateRequest(List.of(new InvoiceLineRequest(8L,BigDecimal.ONE)),new BigDecimal("0.10"))));
+  verify(invoices,never()).save(any());
+ }
 }
