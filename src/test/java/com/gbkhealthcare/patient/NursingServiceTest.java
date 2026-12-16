@@ -299,6 +299,101 @@ class NursingServiceTest {
         verify(audit).save(argThat(event -> event.getActionType().equals("HANDED_OFF")));
     }
 
+    @Test void sharedHandoffPreservesOriginalMeasurementsAndIndependentDoctorQueue() {
+        var entry = eligibleSharedTarget();
+        when(queue.findByIdForUpdate(9L)).thenReturn(Optional.of(entry));
+        when(queue.findById(9L)).thenReturn(Optional.of(entry));
+        NursingIntakeRecord source = stubSharedOriginal();
+        var preview = service.sharedVitals(9L, nurse);
+        assertEquals(91L, preview.origin().recordId());
+        assertEquals(80, preview.pulseRate());
+        assertEquals("Documented allergy", preview.allergies());
+        when(intakes.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(doctorQueue.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        var receipt = service.handoffSharedVitals(9L, nurse, new SharedVitalsRequest(91L, true, "", "Reviewed current medication", "Current visit note"));
+        assertEquals(31L, receipt.patientVisitId());
+        assertEquals(4L, receipt.assignedDoctorId());
+        var captor = org.mockito.ArgumentCaptor.forClass(NursingIntakeRecord.class);
+        verify(intakes).save(captor.capture());
+        NursingIntakeRecord snapshot = captor.getValue();
+        assertSame(source, snapshot.getSharedFrom());
+        assertEquals(80, snapshot.getPulseRate());
+        assertEquals(12L, snapshot.getNurseStaffId());
+        assertEquals("Documented allergy", snapshot.getAllergies());
+        assertEquals("Reviewed current medication", snapshot.getMedicationReconciliation());
+        assertEquals("Current visit note", snapshot.getNursingNotes());
+        assertEquals(91L, NursingIntakeResponse.from(snapshot).sharedVitalsOrigin().recordId());
+        assertEquals("HANDED_OFF", entry.getStatus());
+        verify(audit).save(argThat(event -> event.getActionType().equals("SHARED_VITALS_HANDOFF")));
+        verify(doctorQueue).save(argThat(q -> q.getPatientVisit().getId().equals(31L)));
+        assertThrows(ResponseStatusException.class, () -> service.handoffSharedVitals(9L, nurse,
+                new SharedVitalsRequest(91L, true, "", "", "")));
+        verify(doctorQueue, times(1)).save(any());
+    }
+
+    @Test void staleSourceOrMissingConfirmationCannotHandoff() {
+        var entry = eligibleSharedTarget();
+        when(queue.findByIdForUpdate(9L)).thenReturn(Optional.of(entry));
+        stubSharedOriginal();
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
+                () -> service.handoffSharedVitals(9L, nurse, new SharedVitalsRequest(91L, false, "", "", ""))).getStatusCode());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> service.handoffSharedVitals(9L, nurse, new SharedVitalsRequest(92L, true, "", "", ""))).getStatusCode());
+        verify(intakes, never()).save(any());
+        verifyNoInteractions(audit, doctorQueue);
+    }
+
+    @Test void emergencyOrSavedDraftRequiresRegularIntake() {
+        var entry = eligibleSharedTarget();
+        when(queue.findByIdForUpdate(9L)).thenReturn(Optional.of(entry));
+        var request = new SharedVitalsRequest(91L, true, "", "", "");
+        when(entry.getVisit().isEmergencyPriority()).thenReturn(true);
+        assertThrows(ResponseStatusException.class, () -> service.handoffSharedVitals(9L, nurse, request));
+        when(entry.getVisit().isEmergencyPriority()).thenReturn(false);
+        when(intakes.findMaxRevision(9L)).thenReturn(1);
+        assertThrows(ResponseStatusException.class, () -> service.handoffSharedVitals(9L, nurse, request));
+        verify(intakes, never()).findSharedVitalsSources(anyLong(), anyLong(), anyLong(), any(), any(), any(), any());
+        verify(intakes, never()).save(any());
+        verifyNoInteractions(audit, doctorQueue);
+    }
+
+    @Test void otherStaffCannotReadOrReuseSharedVitals() {
+        var entry = claimedQueue();
+        when(entry.getClaimedByStaffId()).thenReturn(99L);
+        when(queue.findById(9L)).thenReturn(Optional.of(entry));
+        when(queue.findByIdForUpdate(9L)).thenReturn(Optional.of(entry));
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                () -> service.sharedVitals(9L, nurse)).getStatusCode());
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                () -> service.handoffSharedVitals(9L, nurse, new SharedVitalsRequest(91L, true, "", "", ""))).getStatusCode());
+        verifyNoInteractions(intakes, audit, doctorQueue);
+    }
+
+    private NursingQueueEntry eligibleSharedTarget() {
+        var entry = realClaimedQueueEntry();
+        var visit = entry.getVisit();
+        var day = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
+        when(visit.getVisitDate()).thenReturn(day);
+        when(visit.getCreatedAt()).thenReturn(day.atStartOfDay());
+        when(visit.getEffectiveAttendanceId()).thenReturn(30L);
+        return entry;
+    }
+
+    private NursingIntakeRecord stubSharedOriginal() {
+        var originalQueue = mock(NursingQueueEntry.class);
+        var originalVisit = mock(PatientVisit.class);
+        when(originalQueue.getVisit()).thenReturn(originalVisit);
+        when(originalVisit.getId()).thenReturn(30L);
+        var source = spy(new NursingIntakeRecord(originalQueue, 11L, 2,
+                new NursingIntakeRequest(120, 80, 80, new BigDecimal("36.5"), null, 98, null, null,
+                        "Documented allergy", "Previous medication", "Other visit note"),
+                null, "HANDED_OFF", LocalDateTime.now(java.time.ZoneId.of("Asia/Kolkata"))));
+        doReturn(91L).when(source).getId();
+        when(intakes.findSharedVitalsSources(eq(54L), eq(30L), eq(31L), any(), any(), any(), any()))
+                .thenReturn(List.of(source));
+        return source;
+    }
+
     @Test void anotherNurseCannotCompleteClaimedIntake() {
         NursingQueueEntry entry = claimedQueue(); when(entry.getClaimedByStaffId()).thenReturn(88L);
         when(queue.findByIdForUpdate(9L)).thenReturn(Optional.of(entry));

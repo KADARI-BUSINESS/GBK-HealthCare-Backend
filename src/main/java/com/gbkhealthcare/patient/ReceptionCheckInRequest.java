@@ -17,7 +17,22 @@ public record ReceptionCheckInRequest(
         @Positive Long followUpId,
         boolean emergencyPriority,
         @Size(max = 1500) String emergencyNote,
-        String patientReportedComplaints) {
+        String patientReportedComplaints,
+        @Positive Long attendanceRootVisitId) {
+
+    // Retain source compatibility for existing callers and tests.
+    public ReceptionCheckInRequest(EncounterType encounterType, Long assignedDoctorId, String requestKey,
+            Long patientId, PatientController.PatientRequest newPatient, Long followUpId,
+            boolean emergencyPriority, String emergencyNote, String patientReportedComplaints) {
+        this(encounterType, assignedDoctorId, requestKey, patientId, newPatient, followUpId,
+                emergencyPriority, emergencyNote, patientReportedComplaints, null);
+    }
+
+    @AssertTrue(message = "Only an existing patient starting an additional new consultation can join an attendance.")
+    public boolean isAttendanceSelectionValid() {
+        return attendanceRootVisitId == null || (patientId != null && newPatient == null
+                && encounterType == EncounterType.NEW && followUpId == null);
+    }
 
     // Match the edge whitespace removed by String.trim() in the Reception browser client.
     private static final java.util.regex.Pattern COMPLAINT_EDGE_WHITESPACE =

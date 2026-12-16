@@ -132,11 +132,73 @@ public class NursingService {
                 latest.getAllergies(), latest.getMedicationReconciliation(), latest.getNursingNotes());
         NursingIntakeRecord signed = intakes.save(new NursingIntakeRecord(entry, nurse.getId(), intakes.findMaxRevision(queueId) + 1,
                 snapshot, latest.getBmi(), "HANDED_OFF", now));
+        return completeHandoff(entry, nurse, signed, now, "HANDED_OFF");
+    }
+
+    @Transactional(readOnly = true)
+    public SharedNursingVitals sharedVitals(Long queueId, StaffAccount nurse) {
+        requireActor(nurse);
+        NursingQueueEntry entry = queue.findById(queueId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Nursing queue entry not found."));
+        requireClaimOwner(entry, nurse);
+        return sharedSource(entry).map(SharedNursingVitals::from).orElse(null);
+    }
+
+    @Transactional
+    public NursingHandoffResponse handoffSharedVitals(Long queueId, StaffAccount nurse, SharedVitalsRequest request) {
+        requireActor(nurse);
+        NursingQueueEntry entry = lock(queueId);
+        requireClaimOwner(entry, nurse);
+        if (entry.getVisit().getAssignedDoctor() == null) throw conflict("No assigned Doctor.");
+        if (request == null || request.sourceRecordId() == null || !request.confirmed()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Review and confirm the shared vitals.");
+        }
+        NursingIntakeRecord source = sharedSource(entry)
+                .filter(r -> request.sourceRecordId().equals(r.getId()))
+                .orElseThrow(() -> conflict("Shared vitals are no longer available or have changed. Refresh intake or record fresh vitals."));
+        LocalDateTime now = LocalDateTime.now(CLINIC_ZONE);
+        // Preserve prior allergy/medication statements unless the nurse supplies reviewed updates.
+        // Never copy visit-specific nursing notes.
+        NursingIntakeRequest snapshot = new NursingIntakeRequest(source.getBpSystolic(), source.getBpDiastolic(),
+                source.getPulseRate(), source.getTemperatureC(), source.getRespiratoryRate(), source.getOxygenSaturation(),
+                source.getHeightCm(), source.getWeightKg(), reviewedText(request.allergies(), source.getAllergies()),
+                reviewedText(request.medicationReconciliation(), source.getMedicationReconciliation()),
+                request.nursingNotes());
+        NursingIntakeRecord signed = new NursingIntakeRecord(entry, nurse.getId(), 1,
+                snapshot, source.getBmi(), "HANDED_OFF", now);
+        signed.markSharedFrom(source);
+        signed = intakes.save(signed);
+        return completeHandoff(entry, nurse, signed, now, "SHARED_VITALS_HANDOFF");
+    }
+
+    private static String reviewedText(String updated, String previous) {
+        return updated == null || updated.isBlank() ? previous : updated;
+    }
+
+    private java.util.Optional<NursingIntakeRecord> sharedSource(NursingQueueEntry entry) {
+        PatientVisit visit = entry.getVisit();
+        java.time.LocalDate today = java.time.LocalDate.now(CLINIC_ZONE);
+        // Conservative initial policy: new/routine intake only, no overwriting any
+        // saved draft, no previous-day reuse. No global same-patient lookup.
+        if (visit.isEmergencyPriority() || !today.equals(visit.getVisitDate())
+                || visit.getCreatedAt() == null || !today.equals(visit.getCreatedAt().toLocalDate())
+                || visit.getEffectiveAttendanceId() == null || visit.getPatient() == null
+                || "COMPLETE".equals(visit.getCheckoutStatus())
+                || intakes.findMaxRevision(entry.getId()) != 0) return java.util.Optional.empty();
+        return intakes.findSharedVitalsSources(visit.getPatient().getId(), visit.getEffectiveAttendanceId(),
+                        visit.getId(), today, today.atStartOfDay(), today.plusDays(1).atStartOfDay(),
+                        org.springframework.data.domain.PageRequest.of(0, 1)).stream()
+                .filter(r -> r.getSignedAt() != null && r.hasMeasurements() && r.getSharedFrom() == null)
+                .findFirst();
+    }
+
+    private NursingHandoffResponse completeHandoff(NursingQueueEntry entry, StaffAccount nurse,
+            NursingIntakeRecord signed, LocalDateTime now, String auditAction) {
         entry.handoff(now);
         entry.getVisit().setEncounterStatus("DOCTOR_WAITING");
         queue.save(entry);
         DoctorQueueEntry target = doctorQueue.save(new DoctorQueueEntry(entry, entry.getVisit(), entry.getVisit().getAssignedDoctor(), now));
-        audit.save(new NursingIntakeAuditEvent(entry.getId(), signed.getId(), nurse.getId(), "HANDED_OFF", signed.getRevision(), now));
+        audit.save(new NursingIntakeAuditEvent(entry.getId(), signed.getId(), nurse.getId(), auditAction, signed.getRevision(), now));
         return new NursingHandoffResponse(target.getId(), entry.getVisit().getId(), entry.getVisit().getAssignedDoctor().getId(), "WAITING", now);
     }
 

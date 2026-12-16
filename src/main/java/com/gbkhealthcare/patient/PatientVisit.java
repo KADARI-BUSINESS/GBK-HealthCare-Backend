@@ -15,7 +15,8 @@ import java.time.LocalDateTime;
         @UniqueConstraint(name = "uk_patient_visits_check_in_key", columnNames = "check_in_request_key")
 }, indexes = {
         @Index(name = "idx_patient_visits_assigned_doctor_date", columnList = "assigned_doctor_id, visit_date"),
-        @Index(name = "idx_patient_visits_checkout_complete", columnList = "checkout_status, checkout_completed_at")
+        @Index(name = "idx_patient_visits_checkout_complete", columnList = "checkout_status, checkout_completed_at"),
+        @Index(name = "idx_patient_visits_attendance_root", columnList = "attendance_root_visit_id")
 })
 public class PatientVisit {
 
@@ -111,6 +112,18 @@ public class PatientVisit {
 
     @Column(name = "check_in_request_key", length = 36)
     private String checkInRequestKey;
+
+    // NULL means this visit started its own attendance. Additional consultations
+    // explicitly reference the first visit; no date-based grouping of legacy visits.
+    @JsonIgnore
+    @Column(name = "attendance_root_visit_id", updatable = false)
+    private Long attendanceRootVisitId;
+
+    public Long getAttendanceRootVisitId() { return attendanceRootVisitId; }
+    void setAttendanceRootVisitId(Long rootVisitId) { this.attendanceRootVisitId = rootVisitId; }
+
+    @JsonIgnore
+    public Long getEffectiveAttendanceId() { return attendanceRootVisitId == null ? id : attendanceRootVisitId; }
 
     // OPD lifecycle fields are nullable for unchanged legacy PatientVisit records.
     @Column(name = "encounter_status", length = 32)

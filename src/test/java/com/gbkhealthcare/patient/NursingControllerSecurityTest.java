@@ -88,6 +88,34 @@ class NursingControllerSecurityTest {
         verifyNoInteractions(nursing);
     }
 
+    @Test void receptionRoleCannotReadOrPostSharedVitals() throws Exception {
+        StaffAccount receptionist = enabledStaff();
+        var assignment = new StaffRoleAssignment(receptionist, StaffRole.RECEPTION, 1L);
+        when(roles.findAllByStaff_IdAndActiveTrueOrderByRoleAsc(12L)).thenReturn(List.of(assignment));
+        when(roles.findByStaff_IdAndRole(12L, StaffRole.NURSE)).thenReturn(Optional.empty());
+        mvc.perform(get("/api/nursing/queue/9/shared-vitals")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + STAFF_TOKEN))
+                .andExpect(status().isForbidden());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/nursing/queue/9/shared-vitals/handoff")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + STAFF_TOKEN)
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .content("{\"sourceRecordId\":91,\"confirmed\":true}"))
+                .andExpect(status().isForbidden());
+        verifyNoInteractions(nursing);
+    }
+
+    @Test void nurseWithNoEligibleSharedVitalsReceivesNoContentAndNoStore() throws Exception {
+        StaffAccount nurse = enabledStaff();
+        var assignment = new StaffRoleAssignment(nurse, StaffRole.NURSE, 1L);
+        when(roles.findAllByStaff_IdAndActiveTrueOrderByRoleAsc(12L)).thenReturn(List.of(assignment));
+        when(roles.findByStaff_IdAndRole(12L, StaffRole.NURSE)).thenReturn(Optional.of(assignment));
+        mvc.perform(get("/api/nursing/queue/9/shared-vitals")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + STAFF_TOKEN))
+                .andExpect(status().isNoContent())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"));
+        verify(nursing).sharedVitals(9L, nurse);
+    }
+
     private StaffAccount enabledStaff() {
         StaffAccount staff = mock(StaffAccount.class);
         when(staff.getId()).thenReturn(12L);

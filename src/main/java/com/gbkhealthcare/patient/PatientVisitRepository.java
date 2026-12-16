@@ -15,6 +15,33 @@ import java.util.Optional;
 public interface PatientVisitRepository
         extends JpaRepository<PatientVisit, Long> {
 
+    // Only today's explicitly checked-in, unfinished OPD visits can keep an attendance open.
+    // Read-only preview; writer separately locks and revalidates the selected attendance.
+    @Query("""
+            select v from PatientVisit v where v.patient.id = :patientId
+              and v.assignedDoctor is not null and v.checkedInByStaffId is not null
+              and v.visitDate = :day and v.createdAt >= :start and v.createdAt < :end
+              and (v.checkoutStatus is null or v.checkoutStatus <> 'COMPLETE')
+            order by v.id desc
+            """)
+    List<PatientVisit> findOpenAttendanceVisits(@Param("patientId") Long patientId,
+            @Param("day") LocalDate day, @Param("start") java.time.LocalDateTime start,
+            @Param("end") java.time.LocalDateTime end);
+
+    // Lock actual visit rows, not a join/fetch graph, to serialize with checkout.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select v from PatientVisit v where v.patient.id = :patientId
+              and (v.id = :rootId or v.attendanceRootVisitId = :rootId)
+              and v.assignedDoctor is not null and v.checkedInByStaffId is not null
+              and v.visitDate = :day and v.createdAt >= :start and v.createdAt < :end
+              and (v.checkoutStatus is null or v.checkoutStatus <> 'COMPLETE')
+            order by v.id
+            """)
+    List<PatientVisit> lockOpenAttendanceVisits(@Param("patientId") Long patientId,
+            @Param("rootId") Long rootId, @Param("day") LocalDate day,
+            @Param("start") java.time.LocalDateTime start, @Param("end") java.time.LocalDateTime end);
+
     long countByVisitDate(LocalDate visitDate);
 
     long countByVisitDateAndCheckoutStatus(LocalDate visitDate, String checkoutStatus);

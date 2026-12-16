@@ -8,7 +8,9 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "nursing_intake_records", uniqueConstraints = @UniqueConstraint(
         name = "uk_nursing_intake_queue_revision", columnNames = {"queue_entry_id", "revision"}),
-        indexes = @Index(name = "idx_nursing_intake_queue_recorded", columnList = "queue_entry_id, recorded_at"))
+        indexes = {
+                @Index(name = "idx_nursing_intake_queue_recorded", columnList = "queue_entry_id, recorded_at"),
+                @Index(name = "idx_nursing_intake_shared_from", columnList = "shared_from_intake_id")})
 public class NursingIntakeRecord {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -34,6 +36,24 @@ public class NursingIntakeRecord {
     @Column(name = "record_state", nullable = false, length = 20) private String recordState;
     @Column(name = "recorded_at", nullable = false, updatable = false) private LocalDateTime recordedAt;
     @Column(name = "signed_at") private LocalDateTime signedAt;
+    // Reference the original immutable signed measurement snapshot, never a reused copy.
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "shared_from_intake_id", updatable = false,
+            foreignKey = @ForeignKey(name = "fk_nursing_shared_from"))
+    private NursingIntakeRecord sharedFrom;
+
+    void markSharedFrom(NursingIntakeRecord source) {
+        if (source == null || source.getSharedFrom() != null || !"HANDED_OFF".equals(source.getRecordState())
+                || !"HANDED_OFF".equals(recordState) || sharedFrom != null) {
+            throw new IllegalArgumentException("Invalid shared nursing intake source.");
+        }
+        sharedFrom = source;
+    }
+    public NursingIntakeRecord getSharedFrom() { return sharedFrom; }
+    public boolean hasMeasurements() {
+        return bpSystolic != null || bpDiastolic != null || pulseRate != null || temperatureC != null
+                || respiratoryRate != null || oxygenSaturation != null || heightCm != null || weightKg != null;
+    }
 
     protected NursingIntakeRecord() {}
 

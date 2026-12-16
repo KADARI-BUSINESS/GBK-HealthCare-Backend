@@ -106,8 +106,19 @@ public class ReceptionService {
                 .filter(doctor -> doctor.getApprovalStatus() == Doctor.ApprovalStatus.APPROVED).isPresent();
         var unfinished = nursingQueue.findReceptionUnfinishedPreview(patientId, doctorId).stream()
                 .map(ReceptionCheckInPreview.UnfinishedVisit::from).toList();
+        LocalDate today = LocalDate.now(CLINIC_ZONE);
+        var options = new java.util.LinkedHashMap<Long, ReceptionCheckInPreview.AttendanceOption>();
+        if (available && unfinished.isEmpty()) {
+            for (PatientVisit visit : visits.findOpenAttendanceVisits(patientId, today,
+                    today.atStartOfDay(), today.plusDays(1).atStartOfDay())) {
+                if (doctorId.equals(visit.getAssignedDoctor().getId())) continue;
+                Long rootId = visit.getEffectiveAttendanceId();
+                options.putIfAbsent(rootId, new ReceptionCheckInPreview.AttendanceOption(rootId,
+                        visit.getId(), visit.getVisitNumber(), visit.getAssignedDoctor().getFullName()));
+            }
+        }
         return new ReceptionCheckInPreview(patientId, doctorId, available,
-                visits.findLatestReceptionVisitDate(patientId), unfinished);
+                visits.findLatestReceptionVisitDate(patientId), unfinished, List.copyOf(options.values()));
     }
 
     @Transactional(readOnly = true)
@@ -181,6 +192,9 @@ public class ReceptionService {
         if (request == null || actor == null || actor.getId() == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Active Reception staff identity is required.");
         }
+        if (!request.isAttendanceSelectionValid()) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "Invalid attendance selection.");
+        }
         String requestKey = normalizeRequestKey(request.requestKey());
         PatientVisit previous = visits.findByCheckInRequestKey(requestKey).orElse(null);
         if (previous != null) {
@@ -227,6 +241,29 @@ public class ReceptionService {
             }
         }
 
+        if (request.attendanceRootVisitId() != null) {
+            LocalDate today = LocalDate.now(CLINIC_ZONE);
+            Long rootId = request.attendanceRootVisitId();
+            // The anchor itself must be an original OPD visit of this same patient.
+            // It can be completed while another linked consultation is still open.
+            Long attendancePatientId = patient.getId();
+            boolean validRoot = visits.findById(rootId)
+                    .filter(v -> v.getAttendanceRootVisitId() == null && v.getPatient() != null
+                            && attendancePatientId.equals(v.getPatient().getId()) && today.equals(v.getVisitDate())
+                            && v.getCreatedAt() != null && today.equals(v.getCreatedAt().toLocalDate())
+                            && v.getCheckedInByStaffId() != null && v.getAssignedDoctor() != null).isPresent();
+            if (!validRoot) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "This attendance is no longer available. Refresh status and choose again.");
+            // A patient lock is already held. Checkout uses a visit lock, so do not
+            // join an attendance after its final active consultation has closed.
+            boolean open = visits.lockOpenAttendanceVisits(patient.getId(), rootId, today,
+                    today.atStartOfDay(), today.plusDays(1).atStartOfDay()).stream()
+                    .anyMatch(v -> rootId.equals(v.getEffectiveAttendanceId())
+                            && !assignedDoctor.getId().equals(v.getAssignedDoctor().getId()));
+            if (!open) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "This attendance is no longer open for another consultation. Refresh status and choose again.");
+        }
+
         PatientFollowUp sourceFollowUp = null;
         if (request.encounterType() == EncounterType.FOLLOW_UP && request.followUpId() != null) {
             sourceFollowUp = followUps.findByIdForReceptionCheckIn(request.followUpId())
@@ -258,6 +295,7 @@ public class ReceptionService {
         visit.setEmergencyNote(request.emergencyPriority() ? clean(request.emergencyNote()) : null);
         visit.setSourceFollowUp(sourceFollowUp);
         visit.setCheckInRequestKey(requestKey);
+        visit.setAttendanceRootVisitId(request.attendanceRootVisitId());
         visit.setCreatedAt(LocalDateTime.now(CLINIC_ZONE));
 
         if (newPatient) copyInitialClinicalValues(request.newPatient(), visit);
@@ -311,7 +349,8 @@ public class ReceptionService {
     }
 
     private static boolean sameRequest(PatientVisit visit, ReceptionCheckInRequest request) {
-        if (visit.getEncounterType() != request.encounterType()
+        if (!Objects.equals(visit.getAttendanceRootVisitId(), request.attendanceRootVisitId())
+                || visit.getEncounterType() != request.encounterType()
                 || !Objects.equals(visit.getAssignedDoctor().getId(), request.assignedDoctorId())
                 || !Objects.equals(visit.getPatientReportedComplaints(), request.normalizedPatientReportedComplaints())
                 || visit.isEmergencyPriority() != request.emergencyPriority()

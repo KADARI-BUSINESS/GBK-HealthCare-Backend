@@ -34,5 +34,16 @@ public class NursingController {
     public NursingIntakeResponse save(@AuthenticationPrincipal Jwt jwt, @PathVariable Long queueId, @Valid @RequestBody NursingIntakeRequest request) { return nursing.saveIntake(queueId, requireNurse(jwt), request); }
     @GetMapping("/queue/{queueId}/audit") public List<NursingAuditEventResponse> audit(@AuthenticationPrincipal Jwt jwt, @PathVariable Long queueId) { return nursing.auditHistory(queueId, requireNurse(jwt)); }
     @PostMapping("/queue/{queueId}/handoff") public NursingHandoffResponse handoff(@AuthenticationPrincipal Jwt jwt, @PathVariable Long queueId) { return nursing.handoff(queueId, requireNurse(jwt)); }
+    @GetMapping("/queue/{queueId}/shared-vitals")
+    public ResponseEntity<SharedNursingVitals> sharedVitals(@AuthenticationPrincipal Jwt jwt, @PathVariable Long queueId) {
+        SharedNursingVitals result = nursing.sharedVitals(queueId, requireNurse(jwt));
+        return result == null ? ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build()
+                : ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
+    }
+    @PostMapping("/queue/{queueId}/shared-vitals/handoff")
+    public NursingHandoffResponse handoffSharedVitals(@AuthenticationPrincipal Jwt jwt, @PathVariable Long queueId,
+            @Valid @RequestBody SharedVitalsRequest request) {
+        return nursing.handoffSharedVitals(queueId, requireNurse(jwt), request);
+    }
     private StaffAccount requireNurse(Jwt jwt) { return access.requireRole(jwt, StaffRole.NURSE); }
 }

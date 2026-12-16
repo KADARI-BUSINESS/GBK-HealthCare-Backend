@@ -123,6 +123,77 @@ class ReceptionServiceTest {
         verifyNoInteractions(doctors, queue, visits);
     }
 
+    @Test void previewListsOnlyOneOptionPerOpenAttendanceWithoutClinicalData() {
+        when(patients.existsById(12L)).thenReturn(true);
+        when(doctors.findById(7L)).thenReturn(Optional.of(doctor));
+        Doctor other = new Doctor(); other.setId(8L); other.setFullName("Other Doctor");
+        PatientVisit root = new PatientVisit(); root.setId(50L); root.setAssignedDoctor(other);
+        PatientVisit child = new PatientVisit(); child.setId(51L); child.setAttendanceRootVisitId(50L);
+        child.setAssignedDoctor(other);
+        when(visits.findOpenAttendanceVisits(eq(12L), any(), any(), any())).thenReturn(List.of(child, root));
+        var preview = service.checkInPreview(12L, 7L);
+        assertEquals(1, preview.openAttendances().size());
+        assertEquals(50L, preview.openAttendances().get(0).attendanceRootVisitId());
+        assertEquals(51L, preview.openAttendances().get(0).activeVisitId());
+        verify(visits, never()).lockOpenAttendanceVisits(anyLong(), anyLong(), any(), any(), any());
+    }
+
+    @Test void explicitlyLinkedConsultationCreatesItsOwnVisitAndQueueAndRetainsReplayIdentity() {
+        Doctor other = new Doctor(); other.setId(8L);
+        PatientVisit root = attendanceRoot(other);
+        when(visits.findById(50L)).thenReturn(Optional.of(root));
+        when(doctors.findById(7L)).thenReturn(Optional.of(doctor));
+        when(patients.findByIdForUpdate(12L)).thenReturn(Optional.of(patient(12L)));
+        when(visits.lockOpenAttendanceVisits(eq(12L), eq(50L), any(), any(), any())).thenReturn(List.of(root));
+        when(visits.saveAndFlush(any(PatientVisit.class))).thenAnswer(invocation -> {
+            PatientVisit v = invocation.getArgument(0); v.setId(52L); return v;
+        });
+        when(queue.saveAndFlush(any(NursingQueueEntry.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        String key = java.util.UUID.randomUUID().toString();
+        var request = new ReceptionCheckInRequest(EncounterType.NEW, 7L, key, 12L, null, null, false, null, null, 50L);
+        assertEquals(52L, service.checkIn(request, actor).visitId());
+        var captor = org.mockito.ArgumentCaptor.forClass(PatientVisit.class);
+        verify(visits).saveAndFlush(captor.capture());
+        PatientVisit linked = captor.getValue();
+        assertEquals(50L, linked.getAttendanceRootVisitId());
+        assertEquals(7L, linked.getAssignedDoctor().getId());
+        assertNull(root.getAttendanceRootVisitId());
+        verify(queue).saveAndFlush(argThat(q -> q.getVisit() == linked));
+        when(visits.findByCheckInRequestKey(key)).thenReturn(Optional.of(linked));
+        when(queue.findByVisit_Id(52L)).thenReturn(Optional.of(new NursingQueueEntry(linked)));
+        assertEquals(52L, service.checkIn(request, actor).visitId());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> service.checkIn(existingRequest(12L, key), actor)).getStatusCode());
+        verify(visits, times(1)).saveAndFlush(any(PatientVisit.class));
+    }
+
+    @Test void closedOrForeignAttendanceCannotCreateAVisit() {
+        Doctor other = new Doctor(); other.setId(8L);
+        PatientVisit root = attendanceRoot(other);
+        when(visits.findById(50L)).thenReturn(Optional.of(root));
+        when(doctors.findById(7L)).thenReturn(Optional.of(doctor));
+        when(patients.findByIdForUpdate(12L)).thenReturn(Optional.of(patient(12L)));
+        when(visits.lockOpenAttendanceVisits(eq(12L), eq(50L), any(), any(), any())).thenReturn(List.of());
+        var request = new ReceptionCheckInRequest(EncounterType.NEW, 7L, java.util.UUID.randomUUID().toString(),
+                12L, null, null, false, null, null, 50L);
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY,
+                assertThrows(ResponseStatusException.class, () -> service.checkIn(request, actor)).getStatusCode());
+        root.setPatient(patient(99L));
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY,
+                assertThrows(ResponseStatusException.class, () -> service.checkIn(request, actor)).getStatusCode());
+        verify(visits, times(1)).lockOpenAttendanceVisits(eq(12L), eq(50L), any(), any(), any());
+        verify(visits, never()).saveAndFlush(any());
+        verify(queue, never()).saveAndFlush(any());
+    }
+
+    private PatientVisit attendanceRoot(Doctor other) {
+        var root = new PatientVisit();
+        root.setId(50L); root.setAssignedDoctor(other); root.setPatient(patient(12L));
+        root.setVisitDate(LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")));
+        root.setCreatedAt(root.getVisitDate().atStartOfDay()); root.setCheckedInByStaffId(33L);
+        return root;
+    }
+
     @Test void patientSearchSupportsNumericIdAndCapsResults() {
         Patient patient = patient(5L);
         when(patients.searchForReception(eq(5L), eq("5"), any(PageRequest.class))).thenReturn(List.of(patient));

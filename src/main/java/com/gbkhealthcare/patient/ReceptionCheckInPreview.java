@@ -5,7 +5,17 @@ import java.util.List;
 
 /** Operational data only. Not a clinical-history response or an authorization to check in. */
 public record ReceptionCheckInPreview(Long patientId, Long doctorId, boolean doctorAvailable,
-        LocalDate latestVisitDate, List<UnfinishedVisit> unfinishedVisits) {
+        LocalDate latestVisitDate, List<UnfinishedVisit> unfinishedVisits,
+        List<AttendanceOption> openAttendances) {
+
+    public ReceptionCheckInPreview(Long patientId, Long doctorId, boolean doctorAvailable,
+            LocalDate latestVisitDate, List<UnfinishedVisit> unfinishedVisits) {
+        this(patientId, doctorId, doctorAvailable, latestVisitDate, unfinishedVisits, List.of());
+    }
+
+    // Reception receives operational data, never nursing measurements or notes.
+    public record AttendanceOption(Long attendanceRootVisitId, Long activeVisitId,
+            Integer visitNumber, String doctorName) {}
 
     public record UnfinishedVisit(Long visitId, Integer visitNumber, LocalDate visitDate, Stage stage) {
         static UnfinishedVisit from(NursingQueueEntry queue) {
