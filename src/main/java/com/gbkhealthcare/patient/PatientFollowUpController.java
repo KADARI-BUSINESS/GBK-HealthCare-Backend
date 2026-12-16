@@ -51,6 +51,16 @@ public class PatientFollowUpController {
         return FollowUpResponse.from(followUp);
     }
 
+    // Retry-safe next follow-up for a signed OPD consultation.
+    @PutMapping("/visits/{visitId}/next-follow-up")
+    public FollowUpResponse scheduleNextFollowUp(
+            @PathVariable Long visitId,
+            @AuthenticationPrincipal Jwt jwt,
+            @Valid @RequestBody FollowUpRequest request) {
+        return FollowUpResponse.from(followUpService.scheduleNextFollowUp(
+                visitId, getAuthenticatedDoctorId(jwt), request.followUpDate(), request.followUpNotes()));
+    }
+
     // 2. Get follow-ups linked to a particular visit
     @GetMapping("/visits/{visitId}/follow-ups")
     public List<FollowUpResponse> getFollowUpsByVisit(
@@ -159,7 +169,8 @@ public class PatientFollowUpController {
             String followUpNotes,
             String status,
             LocalDateTime createdAt,
-            LocalDateTime completedAt) {
+            LocalDateTime completedAt,
+            Long checkedInVisitId) {
         public static FollowUpResponse from(
                 PatientFollowUp followUp) {
 
@@ -173,7 +184,8 @@ public class PatientFollowUpController {
                     followUp.getFollowUpNotes(),
                     followUp.getStatus(),
                     followUp.getCreatedAt(),
-                    followUp.getCompletedAt());
+                    followUp.getCompletedAt(),
+                    followUp.getLinkedVisit() == null ? null : followUp.getLinkedVisit().getId());
         }
     }
 }

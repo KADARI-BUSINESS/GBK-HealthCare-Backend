@@ -33,6 +33,10 @@ public interface PatientVisitRepository
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select v from PatientVisit v where v.id = :visitId")
     Optional<PatientVisit> findByIdForBillingUpdate(@Param("visitId") Long visitId);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select v from PatientVisit v where v.id = :visitId")
+    Optional<PatientVisit> lockForFollowUpScheduling(@Param("visitId") Long visitId);
+
     List<PatientVisit> findAllByConsultationStatusAndCheckoutStatusOrderByCreatedAtAsc(String consultationStatus, String checkoutStatus);
 
     @Query(value = """

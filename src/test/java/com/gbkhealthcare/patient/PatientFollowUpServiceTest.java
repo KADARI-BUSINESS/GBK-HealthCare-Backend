@@ -87,8 +87,7 @@ class PatientFollowUpServiceTest {
 
     @Test
     void doctorCannotCreateFollowUpForAnotherDoctorsVisit() {
-        when(visitRepository.findForDoctorFollowUp(
-                VISIT_ID, DOCTOR_A_ID)).thenReturn(Optional.empty());
+        when(visitRepository.lockForFollowUpScheduling(VISIT_ID)).thenReturn(Optional.of(visit(DOCTOR_B_ID)));
 
         assertThrows(FollowUpResourceNotFoundException.class,
                 () -> service.scheduleFollowUp(
@@ -115,13 +114,48 @@ class PatientFollowUpServiceTest {
         when(followUpRepository.findByIdForUpdate(FOLLOW_UP_ID))
                 .thenReturn(Optional.of(followUp));
         when(followUpRepository.save(followUp)).thenReturn(followUp);
-        LocalDate newDate = LocalDate.of(2026, 12, 1);
+        LocalDate newDate = LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).plusDays(7);
         assertEquals(followUp, service.rescheduleFollowUp(FOLLOW_UP_ID, DOCTOR_A_ID, newDate, "updated"));
         assertEquals(newDate, followUp.getFollowUpDate());
         assertEquals("updated", followUp.getFollowUpNotes());
         verify(activityService).recordActivity(DOCTOR_A_ID,
                 DoctorActivity.ActionType.FOLLOW_UP_RESCHEDULED,
                 DoctorActivity.EntityType.FOLLOW_UP, FOLLOW_UP_ID);
+    }
+
+    @Test
+    void cannotMoveScheduledFollowUpToPastDate() {
+        PatientFollowUp followUp = followUp();
+        when(followUpRepository.findByIdForUpdate(FOLLOW_UP_ID)).thenReturn(Optional.of(followUp));
+        LocalDate original = followUp.getFollowUpDate();
+        LocalDate past = LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).minusDays(1);
+        if (past.equals(original)) past = past.minusDays(1);
+        final LocalDate invalidDate = past;
+        var error = assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> service.rescheduleFollowUp(FOLLOW_UP_ID, DOCTOR_A_ID, invalidDate, "test"));
+        assertEquals(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY, error.getStatusCode());
+        assertEquals(original, followUp.getFollowUpDate());
+        verify(followUpRepository, never()).save(any());
+        verifyNoInteractions(activityService);
+    }
+
+    @Test
+    void checkedInAppointmentCannotBeRescheduledOrCancelled() {
+        PatientFollowUp followUp = followUp();
+        PatientVisit linked = visit(DOCTOR_A_ID);
+        linked.setId(99L);
+        followUp.setLinkedVisit(linked);
+        when(followUpRepository.findByIdForUpdate(FOLLOW_UP_ID)).thenReturn(Optional.of(followUp));
+        var reschedule = assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> service.rescheduleFollowUp(FOLLOW_UP_ID, DOCTOR_A_ID,
+                        LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).plusDays(7), null));
+        assertEquals(org.springframework.http.HttpStatus.CONFLICT, reschedule.getStatusCode());
+        var cancel = assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> service.cancelFollowUp(FOLLOW_UP_ID, DOCTOR_A_ID, "test"));
+        assertEquals(org.springframework.http.HttpStatus.CONFLICT, cancel.getStatusCode());
+        assertEquals(99L, PatientFollowUpController.FollowUpResponse.from(followUp).checkedInVisitId().longValue());
+        verify(followUpRepository, never()).save(any());
+        verifyNoInteractions(activityService);
     }
 
     @Test
@@ -167,7 +201,7 @@ class PatientFollowUpServiceTest {
     @Test
     void schedulesFollowUpAndRecordsActivityForAuthenticatedDoctor() {
         PatientVisit visit = visit(DOCTOR_A_ID);
-        when(visitRepository.findForDoctorFollowUp(VISIT_ID, DOCTOR_A_ID))
+        when(visitRepository.lockForFollowUpScheduling(VISIT_ID))
                 .thenReturn(Optional.of(visit));
         when(followUpRepository.save(any(PatientFollowUp.class))).thenAnswer(invocation -> {
             PatientFollowUp saved = invocation.getArgument(0);
@@ -182,6 +216,71 @@ class PatientFollowUpServiceTest {
         verify(activityService).recordActivity(DOCTOR_A_ID,
                 DoctorActivity.ActionType.FOLLOW_UP_SCHEDULED,
                 DoctorActivity.EntityType.FOLLOW_UP, FOLLOW_UP_ID);
+    }
+
+    private PatientVisit signedVisitForScheduling() {
+        PatientVisit visit = visit(DOCTOR_A_ID);
+        visit.setConsultationStatus("SIGNED");
+        visit.setConsultationSignedAt(java.time.LocalDateTime.now());
+        when(visitRepository.lockForFollowUpScheduling(VISIT_ID)).thenReturn(Optional.of(visit));
+        return visit;
+    }
+
+    @Test
+    void nextFollowUpRetryReturnsExistingRecordWithoutNewAudit() {
+        var visit = signedVisitForScheduling();
+        var date = LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).plusDays(7);
+        var prior = new PatientFollowUp();
+        prior.setId(FOLLOW_UP_ID); prior.setVisit(visit); prior.setFollowUpDate(date);
+        prior.setFollowUpNotes("Review"); prior.setStatus("SCHEDULED");
+        when(followUpRepository.lockForNextFollowUp(VISIT_ID)).thenReturn(java.util.List.of(prior));
+        assertSame(prior, service.scheduleNextFollowUp(VISIT_ID, DOCTOR_A_ID, date, " Review "));
+        // Existing signed-record endpoint shares the same protection.
+        assertSame(prior, service.scheduleFollowUp(VISIT_ID, DOCTOR_A_ID, date, "Review"));
+        verify(followUpRepository, never()).save(any());
+        verifyNoInteractions(lifecycleAudit, activityService);
+    }
+
+    @Test
+    void nextFollowUpDoesNotOverwriteDifferentActivePlan() {
+        var visit = signedVisitForScheduling();
+        var date = LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).plusDays(7);
+        var prior = new PatientFollowUp();
+        prior.setVisit(visit); prior.setFollowUpDate(date); prior.setStatus("SCHEDULED");
+        when(followUpRepository.lockForNextFollowUp(VISIT_ID)).thenReturn(java.util.List.of(prior));
+        var error = assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> service.scheduleNextFollowUp(VISIT_ID, DOCTOR_A_ID, date.plusDays(1), ""));
+        assertEquals(org.springframework.http.HttpStatus.CONFLICT, error.getStatusCode());
+        verify(followUpRepository, never()).save(any());
+    }
+
+    @Test
+    void nextFollowUpRequiresSignedVisitAndAuthorizedDoctor() {
+        var visit = signedVisitForScheduling();
+        visit.setConsultationStatus("DRAFT");
+        var date = LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).plusDays(1);
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> service.scheduleNextFollowUp(VISIT_ID, DOCTOR_A_ID, date, ""));
+        assertThrows(FollowUpResourceNotFoundException.class,
+                () -> service.scheduleNextFollowUp(VISIT_ID, DOCTOR_B_ID, date, ""));
+        verify(followUpRepository, never()).save(any());
+    }
+
+    @Test
+    void nextFollowUpCreatesAuditedRecordOnlyOnceAndRejectsPastDate() {
+        signedVisitForScheduling();
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> service.scheduleNextFollowUp(VISIT_ID, DOCTOR_A_ID, today.minusDays(1), ""));
+        when(followUpRepository.lockForNextFollowUp(VISIT_ID)).thenReturn(java.util.List.of());
+        when(followUpRepository.save(any(PatientFollowUp.class))).thenAnswer(invocation -> {
+            PatientFollowUp saved = invocation.getArgument(0);
+            saved.setId(FOLLOW_UP_ID); return saved;
+        });
+        assertEquals(FOLLOW_UP_ID, service.scheduleNextFollowUp(VISIT_ID, DOCTOR_A_ID, today, "").getId());
+        verify(lifecycleAudit, times(1)).save(any());
+        verify(activityService, times(1)).recordActivity(DOCTOR_A_ID,
+                DoctorActivity.ActionType.FOLLOW_UP_SCHEDULED, DoctorActivity.EntityType.FOLLOW_UP, FOLLOW_UP_ID);
     }
 
     @Test

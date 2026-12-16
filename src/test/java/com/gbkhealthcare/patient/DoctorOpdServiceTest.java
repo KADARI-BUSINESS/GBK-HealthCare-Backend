@@ -103,10 +103,12 @@ class DoctorOpdServiceTest {
 
     @Test void historicalReadsAreEncounterScopedCappedAndAuditedPerRecord() {
         DoctorQueueEntry entry = queueEntry(); PatientVisit current = entry.getPatientVisit(); Patient patient = current.getPatient();
-        PatientVisit historical = mock(PatientVisit.class); when(historical.getId()).thenReturn(98L);
+        PatientVisit historical = mock(PatientVisit.class); when(historical.getId()).thenReturn(98L); when(historical.getVisitNumber()).thenReturn(3);
         when(queue.findAssigned(7L, 41L)).thenReturn(Optional.of(entry)); when(visits.findRelevantClinicalHistory(
                 eq(55L), eq(70L), any(), eq(41L), any(PageRequest.class))).thenReturn(List.of(historical));
-        assertEquals(1, service.relevantHistory(jwt, 7L).size());
+        var history = service.relevantHistory(jwt, 7L);
+        assertEquals(1, history.size());
+        assertEquals(Integer.valueOf(3), history.get(0).visitNumber());
         verify(visits).findRelevantClinicalHistory(
                 eq(55L), eq(70L), any(), eq(41L), eq(PageRequest.of(0, 20)));
         verify(historyAudit).save(argThat(event -> event.getDoctorId().equals(41L) && event.getPatientId().equals(55L)

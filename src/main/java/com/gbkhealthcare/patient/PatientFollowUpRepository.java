@@ -14,6 +14,10 @@ import jakarta.persistence.LockModeType;
 public interface PatientFollowUpRepository
         extends JpaRepository<PatientFollowUp, Long> {
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select f from PatientFollowUp f where f.visit.id = :visitId order by f.id")
+    List<PatientFollowUp> lockForNextFollowUp(@Param("visitId") Long visitId);
+
     @Query("""
             SELECT COUNT(f)
             FROM PatientFollowUp f
@@ -21,6 +25,7 @@ public interface PatientFollowUpRepository
             LEFT JOIN p.doctorAccount owner LEFT JOIN v.assignedDoctor originalDoctor
             LEFT JOIN f.linkedVisit linked LEFT JOIN linked.assignedDoctor linkedDoctor
             WHERE f.status = 'SCHEDULED'
+              AND linked.id IS NULL
               AND f.followUpDate >= :today
               AND (owner.id = :doctorAccountId OR originalDoctor.id = :doctorAccountId OR linkedDoctor.id = :doctorAccountId)
             """)
@@ -34,7 +39,7 @@ public interface PatientFollowUpRepository
             JOIN FETCH f.visit v
             JOIN FETCH v.patient p
             LEFT JOIN p.doctorAccount owner LEFT JOIN v.assignedDoctor originalDoctor
-            LEFT JOIN f.linkedVisit linked LEFT JOIN linked.assignedDoctor linkedDoctor
+            LEFT JOIN FETCH f.linkedVisit linked LEFT JOIN linked.assignedDoctor linkedDoctor
             WHERE v.id = :visitId
               AND (owner.id = :doctorAccountId OR originalDoctor.id = :doctorAccountId OR linkedDoctor.id = :doctorAccountId)
             ORDER BY f.followUpDate ASC
@@ -49,7 +54,7 @@ public interface PatientFollowUpRepository
             JOIN FETCH f.visit v
             JOIN FETCH v.patient p
             LEFT JOIN p.doctorAccount owner LEFT JOIN v.assignedDoctor originalDoctor
-            LEFT JOIN f.linkedVisit linked LEFT JOIN linked.assignedDoctor linkedDoctor
+            LEFT JOIN FETCH f.linkedVisit linked LEFT JOIN linked.assignedDoctor linkedDoctor
             WHERE p.id = :patientId
               AND (owner.id = :doctorAccountId OR originalDoctor.id = :doctorAccountId OR linkedDoctor.id = :doctorAccountId)
             ORDER BY f.followUpDate ASC
@@ -64,8 +69,9 @@ public interface PatientFollowUpRepository
             JOIN FETCH f.visit v
             JOIN FETCH v.patient p
             LEFT JOIN p.doctorAccount owner LEFT JOIN v.assignedDoctor originalDoctor
-            LEFT JOIN f.linkedVisit linked LEFT JOIN linked.assignedDoctor linkedDoctor
+            LEFT JOIN FETCH f.linkedVisit linked LEFT JOIN linked.assignedDoctor linkedDoctor
             WHERE f.status = :status
+              AND linked.id IS NULL
               AND f.followUpDate >= :date
               AND (owner.id = :doctorAccountId OR originalDoctor.id = :doctorAccountId OR linkedDoctor.id = :doctorAccountId)
             ORDER BY f.followUpDate ASC
