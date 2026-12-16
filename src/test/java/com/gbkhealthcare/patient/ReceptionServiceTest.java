@@ -185,14 +185,16 @@ class ReceptionServiceTest {
         Doctor rejected = new Doctor(); rejected.setId(9L); rejected.setApprovalStatus(Doctor.ApprovalStatus.REJECTED);
         when(visits.findByCheckInRequestKey(anyString())).thenReturn(Optional.empty());
         when(doctors.findById(7L)).thenReturn(Optional.of(disabled), Optional.of(rejected));
-        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+        ReceptionCheckInRejection error = assertThrows(ReceptionCheckInRejection.class,
                 () -> service.checkIn(newPatientRequest(), actor));
         assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, error.getStatusCode());
+        assertEquals("DOCTOR_UNAVAILABLE", error.code());
         ReceptionCheckInRequest rejectedDoctorRequest = new ReceptionCheckInRequest(EncounterType.NEW, 7L,
                 "00000000-0000-4000-8000-000000000009", null, newPatientRequest().newPatient(), null, false, null, null);
-        ResponseStatusException rejectedError = assertThrows(ResponseStatusException.class,
+        ReceptionCheckInRejection rejectedError = assertThrows(ReceptionCheckInRejection.class,
                 () -> service.checkIn(rejectedDoctorRequest, actor));
         assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, rejectedError.getStatusCode());
+        assertEquals("DOCTOR_UNAVAILABLE", rejectedError.code());
         verifyNoInteractions(patients, followUps, queue);
         verify(visits, never()).saveAndFlush(any());
     }
@@ -257,8 +259,10 @@ class ReceptionServiceTest {
         when(queue.findUnfinishedCheckIns(12L, 7L)).thenReturn(List.of(new NursingQueueEntry(existing)));
         ReceptionCheckInRequest request = new ReceptionCheckInRequest(EncounterType.FOLLOW_UP, 7L,
                 "00000000-0000-4000-8000-000000000012", 12L, null, null, false, null, null);
-        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, assertThrows(ResponseStatusException.class,
-                () -> service.checkIn(request, actor)).getStatusCode());
+        ReceptionCheckInRejection error = assertThrows(ReceptionCheckInRejection.class,
+                () -> service.checkIn(request, actor));
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, error.getStatusCode());
+        assertEquals("UNFINISHED_VISIT", error.code());
         verify(visits, never()).saveAndFlush(any());
         verify(queue, never()).saveAndFlush(any());
         verifyNoInteractions(followUps, followUpAudit);

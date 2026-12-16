@@ -107,6 +107,17 @@ public class ReceptionController {
                 .body(reception.checkInReceipt(request.requestKey(), actor));
     }
 
+    // Return only explicit check-in business messages, never arbitrary exception
+    // details, stack traces, patient demographics or authentication information.
+    @ExceptionHandler(ReceptionCheckInRejection.class)
+    public ResponseEntity<CheckInError> checkInRejection(ReceptionCheckInRejection rejection) {
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+                .cacheControl(CacheControl.noStore())
+                .body(new CheckInError(rejection.code(), rejection.getReason()));
+    }
+
+    public record CheckInError(String code, String message) {}
+
     public record ReceiptLookup(@NotNull UUID requestKey) {}
 
     private StaffAccount requireReception(Jwt jwt) {

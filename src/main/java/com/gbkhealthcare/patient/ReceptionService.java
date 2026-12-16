@@ -179,8 +179,7 @@ public class ReceptionService {
         Doctor assignedDoctor = doctors.findById(request.assignedDoctorId())
                 .filter(Doctor::isEnabled)
                 .filter(doctor -> doctor.getApprovalStatus() == Doctor.ApprovalStatus.APPROVED)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-                        "Select an approved and enabled Doctor."));
+                .orElseThrow(() -> ReceptionCheckInRejection.doctorUnavailable());
 
         Patient patient;
         boolean newPatient = request.newPatient() != null;
@@ -208,8 +207,7 @@ public class ReceptionService {
                 }
             }
             if (!unfinished.isEmpty()) {
-                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-                        "This patient already has an unfinished visit with this Doctor. Use the existing visit or complete its checkout first.");
+                throw ReceptionCheckInRejection.unfinishedVisit();
             }
         }
 

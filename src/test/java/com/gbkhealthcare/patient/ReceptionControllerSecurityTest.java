@@ -64,6 +64,30 @@ class ReceptionControllerSecurityTest {
         verifyNoInteractions(reception);
     }
 
+    @Test void unfinishedVisitHasAnActionableSafeResponse() throws Exception {
+        assertCheckInRejection(ReceptionCheckInRejection.unfinishedVisit(), "UNFINISHED_VISIT");
+    }
+
+    @Test void unavailableDoctorHasAnActionableSafeResponse() throws Exception {
+        assertCheckInRejection(ReceptionCheckInRejection.doctorUnavailable(), "DOCTOR_UNAVAILABLE");
+    }
+
+    private void assertCheckInRejection(ReceptionCheckInRejection rejection, String code) throws Exception {
+        when(decoder.decode("staff-token")).thenReturn(jwt("staff-token", "STAFF"));
+        StaffAccount actor = mock(StaffAccount.class);
+        when(access.requireRole(any(), eq(StaffRole.RECEPTION))).thenReturn(actor);
+        when(reception.checkIn(any(), eq(actor))).thenThrow(rejection);
+        mvc.perform(post("/api/reception/check-ins").header("Authorization", "Bearer staff-token")
+                        .contentType("application/json").content(checkInBody("Synthetic complaint")))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.code").value(code))
+                .andExpect(jsonPath("$.message").value(rejection.getReason()))
+                .andExpect(jsonPath("$.trace").doesNotExist())
+                .andExpect(jsonPath("$.patientId").doesNotExist())
+                .andExpect(jsonPath("$.patientReportedComplaints").doesNotExist());
+    }
+
     private static String checkInBody(String complaint) {
         return """
                 {"encounterType":"NEW","assignedDoctorId":5,"requestKey":"00000000-0000-4000-8000-000000000001",
