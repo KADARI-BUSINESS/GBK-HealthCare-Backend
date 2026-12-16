@@ -23,6 +23,18 @@ public interface NursingQueueEntryRepository extends JpaRepository<NursingQueueE
             """)
     List<NursingQueueEntry> findUnfinishedCheckIns(@Param("patientId") Long patientId, @Param("doctorId") Long doctorId);
 
+    // A non-locking preview, using the same-Doctor unfinished-visit predicate.
+    // The write path above remains authoritative and must still lock the patient/queue.
+    @Query("""
+            SELECT q FROM NursingQueueEntry q
+            JOIN FETCH q.visit v
+            WHERE v.patient.id = :patientId AND v.assignedDoctor.id = :doctorId
+              AND (v.checkoutStatus IS NULL OR v.checkoutStatus <> 'COMPLETE')
+            ORDER BY v.visitDate DESC, v.id DESC
+            """)
+    List<NursingQueueEntry> findReceptionUnfinishedPreview(@Param("patientId") Long patientId,
+            @Param("doctorId") Long doctorId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT q FROM NursingQueueEntry q WHERE q.id = :id")
     Optional<NursingQueueEntry> findByIdForUpdate(@Param("id") Long id);

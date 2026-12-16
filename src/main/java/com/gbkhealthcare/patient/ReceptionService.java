@@ -95,6 +95,22 @@ public class ReceptionService {
     }
 
     @Transactional(readOnly = true)
+    public ReceptionCheckInPreview checkInPreview(Long patientId, Long doctorId) {
+        if (patientId == null || patientId < 1 || !patients.existsById(patientId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Patient not found.");
+        }
+        if (doctorId == null || doctorId < 1) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Select a Doctor.");
+        }
+        boolean available = doctors.findById(doctorId).filter(Doctor::isEnabled)
+                .filter(doctor -> doctor.getApprovalStatus() == Doctor.ApprovalStatus.APPROVED).isPresent();
+        var unfinished = nursingQueue.findReceptionUnfinishedPreview(patientId, doctorId).stream()
+                .map(ReceptionCheckInPreview.UnfinishedVisit::from).toList();
+        return new ReceptionCheckInPreview(patientId, doctorId, available,
+                visits.findLatestReceptionVisitDate(patientId), unfinished);
+    }
+
+    @Transactional(readOnly = true)
     public List<ReceptionFollowUpOption> scheduledFollowUps(Long patientId) {
         if (patientId == null || patientId < 1 || !patients.existsById(patientId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Patient not found.");

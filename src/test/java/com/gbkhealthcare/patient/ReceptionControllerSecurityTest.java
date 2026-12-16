@@ -64,6 +64,32 @@ class ReceptionControllerSecurityTest {
         verifyNoInteractions(reception);
     }
 
+    @Test void previewRequiresReceptionPermission() throws Exception {
+        when(decoder.decode("staff-token")).thenReturn(jwt("staff-token", "STAFF"));
+        when(access.requireRole(any(), eq(StaffRole.RECEPTION))).thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN));
+        mvc.perform(get("/api/reception/patients/12/check-in-preview").param("doctorId", "7")
+                        .header("Authorization", "Bearer staff-token"))
+                .andExpect(status().isForbidden());
+        verifyNoInteractions(reception);
+    }
+
+    @Test void previewIsNoStoreAndReturnsOnlyOperationalFields() throws Exception {
+        when(decoder.decode("staff-token")).thenReturn(jwt("staff-token", "STAFF"));
+        when(access.requireRole(any(), eq(StaffRole.RECEPTION))).thenReturn(mock(StaffAccount.class));
+        when(reception.checkInPreview(12L, 7L)).thenReturn(new ReceptionCheckInPreview(12L, 7L, true,
+                java.time.LocalDate.of(2026, 12, 16), java.util.List.of(
+                        new ReceptionCheckInPreview.UnfinishedVisit(52L, 2, java.time.LocalDate.of(2026, 12, 16),
+                                ReceptionCheckInPreview.Stage.CHECKOUT))));
+        mvc.perform(get("/api/reception/patients/12/check-in-preview").param("doctorId", "7")
+                        .header("Authorization", "Bearer staff-token"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.doctorAvailable").value(true))
+                .andExpect(jsonPath("$.unfinishedVisits[0].visitId").value(52))
+                .andExpect(jsonPath("$.unfinishedVisits[0].stage").value("CHECKOUT"))
+                .andExpect(jsonPath("$.patientName").doesNotExist())
+                .andExpect(jsonPath("$.unfinishedVisits[0].diagnosis").doesNotExist());
+    }
+
     @Test void unfinishedVisitHasAnActionableSafeResponse() throws Exception {
         assertCheckInRejection(ReceptionCheckInRejection.unfinishedVisit(), "UNFINISHED_VISIT");
     }

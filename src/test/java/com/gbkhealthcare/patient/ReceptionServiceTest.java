@@ -85,6 +85,44 @@ class ReceptionServiceTest {
                 assertThrows(ResponseStatusException.class, () -> service.checkInReceipt(key, actor)).getStatusCode());
     }
 
+    @Test void previewUsesReadOnlySameDoctorLookupAndReturnsOperationalStages() {
+        when(patients.existsById(12L)).thenReturn(true);
+        when(doctors.findById(7L)).thenReturn(Optional.of(doctor));
+        when(visits.findLatestReceptionVisitDate(12L)).thenReturn(LocalDate.of(2026, 12, 16));
+        var nursing = new PatientVisit(); nursing.setId(52L); nursing.setVisitNumber(2);
+        var checkout = new PatientVisit(); checkout.setId(53L); checkout.setVisitNumber(3);
+        checkout.setConsultationStatus("SIGNED"); checkout.setCheckoutStatus("PENDING");
+        var inconsistent = new PatientVisit(); inconsistent.setId(54L); inconsistent.setConsultationStatus("SIGNED");
+        when(queue.findReceptionUnfinishedPreview(12L, 7L)).thenReturn(List.of(
+                new NursingQueueEntry(nursing), new NursingQueueEntry(checkout), new NursingQueueEntry(inconsistent)));
+        var preview = service.checkInPreview(12L, 7L);
+        assertTrue(preview.doctorAvailable());
+        assertEquals(LocalDate.of(2026, 12, 16), preview.latestVisitDate());
+        assertEquals(List.of(ReceptionCheckInPreview.Stage.NURSING_WAITING,
+                        ReceptionCheckInPreview.Stage.CHECKOUT, ReceptionCheckInPreview.Stage.REVIEW_REQUIRED),
+                preview.unfinishedVisits().stream().map(ReceptionCheckInPreview.UnfinishedVisit::stage).toList());
+        verify(queue, never()).findUnfinishedCheckIns(anyLong(), anyLong());
+        verify(queue, never()).saveAndFlush(any());
+        verify(visits, never()).saveAndFlush(any());
+        verify(patients, never()).saveAndFlush(any());
+    }
+
+    @Test void previewUnavailableDoctorAndNoVisitAreDistinct() {
+        when(patients.existsById(12L)).thenReturn(true);
+        when(doctors.findById(7L)).thenReturn(Optional.empty());
+        when(queue.findReceptionUnfinishedPreview(12L, 7L)).thenReturn(List.of());
+        var preview = service.checkInPreview(12L, 7L);
+        assertFalse(preview.doctorAvailable());
+        assertTrue(preview.unfinishedVisits().isEmpty());
+        assertNull(preview.latestVisitDate());
+    }
+
+    @Test void previewMissingPatientDoesNotReadDoctorOrQueue() {
+        assertEquals(HttpStatus.NOT_FOUND,
+                assertThrows(ResponseStatusException.class, () -> service.checkInPreview(12L, 7L)).getStatusCode());
+        verifyNoInteractions(doctors, queue, visits);
+    }
+
     @Test void patientSearchSupportsNumericIdAndCapsResults() {
         Patient patient = patient(5L);
         when(patients.searchForReception(eq(5L), eq("5"), any(PageRequest.class))).thenReturn(List.of(patient));

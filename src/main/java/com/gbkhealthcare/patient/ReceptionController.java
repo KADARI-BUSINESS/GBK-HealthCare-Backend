@@ -49,6 +49,14 @@ public class ReceptionController {
         return reception.availableDoctors();
     }
 
+    @GetMapping("/patients/{patientId}/check-in-preview")
+    public ResponseEntity<ReceptionCheckInPreview> checkInPreview(@AuthenticationPrincipal Jwt jwt,
+            @PathVariable Long patientId, @RequestParam Long doctorId) {
+        requireReception(jwt);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(reception.checkInPreview(patientId, doctorId));
+    }
+
     @GetMapping("/patients/{patientId}/scheduled-follow-ups")
     public List<ReceptionFollowUpOption> followUps(@AuthenticationPrincipal Jwt jwt,
             @PathVariable Long patientId) {

@@ -144,6 +144,9 @@ public interface PatientVisitRepository
     Integer findMaxVisitNumberByPatientId(
             @Param("patientId") Long patientId);
 
+    @Query("SELECT MAX(v.visitDate) FROM PatientVisit v WHERE v.patient.id = :patientId")
+    LocalDate findLatestReceptionVisitDate(@Param("patientId") Long patientId);
+
     Optional<PatientVisit> findByCheckInRequestKey(String checkInRequestKey);
 
     Optional<PatientVisit> findBySourceFollowUp_Id(Long followUpId);
