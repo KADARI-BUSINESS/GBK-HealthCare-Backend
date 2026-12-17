@@ -26,10 +26,16 @@ public class DoctorOpdController {
     @GetMapping("/queue/{queueId}/addenda") public List<ConsultationAddendumResponse> addenda(@AuthenticationPrincipal Jwt jwt, @PathVariable Long queueId) { return opd.addenda(jwt, queueId); }
     @PostMapping("/queue/{queueId}/addenda") @ResponseStatus(HttpStatus.CREATED)
     public ConsultationAddendumResponse addendum(@AuthenticationPrincipal Jwt jwt, @PathVariable Long queueId, @Valid @RequestBody ConsultationAddendumRequest request) { return opd.addendum(jwt, queueId, request); }
-    @GetMapping("/queue/{queueId}/prescriptions") public List<PrescriptionResponse> prescriptions(@AuthenticationPrincipal Jwt jwt,@PathVariable Long queueId){return orders.prescriptions(jwt,queueId);}
+    @GetMapping("/queue/{queueId}/prescriptions") public List<PrescriptionResponse> prescriptions(@AuthenticationPrincipal Jwt jwt,@PathVariable Long queueId,@RequestParam(name="includeDiscarded",defaultValue="false") boolean includeDiscarded){return orders.prescriptions(jwt,queueId,includeDiscarded);}
     @PostMapping("/queue/{queueId}/prescriptions") @ResponseStatus(HttpStatus.CREATED) public PrescriptionResponse createPrescription(@AuthenticationPrincipal Jwt jwt,@PathVariable Long queueId,@Valid @RequestBody PrescriptionRequest request){return orders.createPrescription(jwt,queueId,request);}
     @PutMapping("/queue/{queueId}/prescriptions/{prescriptionId}") public PrescriptionResponse updatePrescription(@AuthenticationPrincipal Jwt jwt,@PathVariable Long queueId,@PathVariable Long prescriptionId,@Valid @RequestBody PrescriptionRequest request){return orders.updatePrescription(jwt,queueId,prescriptionId,request);}
-    @PostMapping("/queue/{queueId}/prescriptions/{prescriptionId}/sign") public PrescriptionResponse signPrescription(@AuthenticationPrincipal Jwt jwt,@PathVariable Long queueId,@PathVariable Long prescriptionId){return orders.signPrescription(jwt,queueId,prescriptionId);}
+    @PostMapping("/queue/{queueId}/prescriptions/{prescriptionId}/sign") public PrescriptionResponse signPrescription(@AuthenticationPrincipal Jwt jwt,@PathVariable Long queueId,@PathVariable Long prescriptionId,@Valid @RequestBody DiscardPrescriptionRequest request){return orders.signPrescription(jwt,queueId,prescriptionId,request.expectedToken());}
+    public record DiscardPrescriptionRequest(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Pattern(regexp="[0-9a-f]{64}") String expectedToken) {}
+    @PostMapping("/queue/{queueId}/prescriptions/{prescriptionId}/discard")
+    public PrescriptionResponse discardPrescription(@AuthenticationPrincipal Jwt jwt, @PathVariable Long queueId,
+            @PathVariable Long prescriptionId, @Valid @RequestBody DiscardPrescriptionRequest request) {
+        return orders.discardPrescription(jwt, queueId, prescriptionId, request.expectedToken());
+    }
     @GetMapping("/queue/{queueId}/investigation-orders") public List<InvestigationOrderResponse> investigations(@AuthenticationPrincipal Jwt jwt,@PathVariable Long queueId){return orders.investigations(jwt,queueId);}
     @PostMapping("/queue/{queueId}/investigation-orders") @ResponseStatus(HttpStatus.CREATED) public InvestigationOrderResponse createInvestigation(@AuthenticationPrincipal Jwt jwt,@PathVariable Long queueId,@Valid @RequestBody InvestigationOrderRequest request){return orders.createInvestigation(jwt,queueId,request);}
     @PutMapping("/queue/{queueId}/investigation-orders/{orderId}/status") public InvestigationOrderResponse investigationStatus(@AuthenticationPrincipal Jwt jwt,@PathVariable Long queueId,@PathVariable Long orderId,@Valid @RequestBody InvestigationStatusRequest request){return orders.investigationStatus(jwt,queueId,orderId,request);}

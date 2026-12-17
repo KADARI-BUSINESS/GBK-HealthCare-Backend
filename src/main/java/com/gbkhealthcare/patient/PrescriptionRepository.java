@@ -1,6 +1,10 @@
 package com.gbkhealthcare.patient;
 
 import org.springframework.data.repository.Repository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import jakarta.persistence.LockModeType;
 import java.util.List;
 import java.util.Optional;
 
@@ -19,5 +23,11 @@ public interface PrescriptionRepository extends Repository<Prescription, Long> {
             @org.springframework.data.repository.query.Param("visitIds") List<Long> visitIds,
             @org.springframework.data.repository.query.Param("doctorId") Long doctorId);
 
+    // Read current prescription state after locking the assigned encounter.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from Prescription p where p.patientVisit.id = :visitId order by p.revision desc")
+    List<Prescription> findAllForUpdateByVisitId(@Param("visitId") Long visitId);
+
     int countByPatientVisit_Id(Long visitId);
+    void flush();
 }

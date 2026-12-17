@@ -19,10 +19,113 @@ public class DoctorClinicalOrderService {
     private final PrescriptionRepository prescriptions; private final InvestigationOrderRepository investigations;
     private final ReferralOrderRepository referrals; private final ClinicalOrderAuditEventRepository audit;
     public DoctorClinicalOrderService(DoctorRepository doctors,DoctorQueueEntryRepository queue,PrescriptionRepository prescriptions,InvestigationOrderRepository investigations,ReferralOrderRepository referrals,ClinicalOrderAuditEventRepository audit){this.doctors=doctors;this.queue=queue;this.prescriptions=prescriptions;this.investigations=investigations;this.referrals=referrals;this.audit=audit;}
-    @Transactional(readOnly=true) public List<PrescriptionResponse> prescriptions(Jwt jwt,Long queueId){Doctor d=doctor(jwt);DoctorQueueEntry q=assigned(queueId,d.getId());return prescriptions.findAllByPatientVisit_IdOrderByRevisionDesc(q.getPatientVisit().getId()).stream().map(PrescriptionResponse::from).toList();}
-    @Transactional public PrescriptionResponse createPrescription(Jwt jwt,Long queueId,PrescriptionRequest r){Doctor d=doctor(jwt);DoctorQueueEntry q=editable(queueId,d.getId());int revision=(int)prescriptions.countByPatientVisit_Id(q.getPatientVisit().getId())+1;Prescription supersedes=null;if(r.supersedesPrescriptionId()!=null){supersedes=prescriptions.findById(r.supersedesPrescriptionId()).filter(p->p.getPatientVisit().getId().equals(q.getPatientVisit().getId())&&p.getDoctor().getId().equals(d.getId())&&p.getStatus()==Prescription.State.SIGNED).orElseThrow(()->notFound("Signed prescription to replace was not found."));}LocalDateTime at=now();Prescription p=new Prescription(q.getPatientVisit(),d,revision,supersedes,r.notes(),at);p.replaceItems(r.items().stream().map(PrescriptionItem::new).toList());p=prescriptions.save(p);event(d,q,"PRESCRIPTION",p.getId(),supersedes==null?"PRESCRIPTION_DRAFT_CREATED":"PRESCRIPTION_REPLACEMENT_CREATED",at);return PrescriptionResponse.from(p);}
-    @Transactional public PrescriptionResponse updatePrescription(Jwt jwt,Long queueId,Long id,PrescriptionRequest r){Doctor d=doctor(jwt);DoctorQueueEntry q=editable(queueId,d.getId());Prescription p=prescriptions.findById(id).filter(x->x.getPatientVisit().getId().equals(q.getPatientVisit().getId())&&x.getDoctor().getId().equals(d.getId())).orElseThrow(()->notFound("Prescription not found."));if(p.getStatus()!=Prescription.State.DRAFT)throw conflict("Signed prescriptions are immutable. Create a replacement version.");p.updateNotes(r.notes());p.replaceItems(r.items().stream().map(PrescriptionItem::new).toList());p=prescriptions.save(p);event(d,q,"PRESCRIPTION",p.getId(),"PRESCRIPTION_DRAFT_UPDATED",now());return PrescriptionResponse.from(p);}
-    @Transactional public PrescriptionResponse signPrescription(Jwt jwt,Long queueId,Long id){Doctor d=doctor(jwt);DoctorQueueEntry q=editable(queueId,d.getId());Prescription p=prescriptions.findById(id).filter(x->x.getPatientVisit().getId().equals(q.getPatientVisit().getId())&&x.getDoctor().getId().equals(d.getId())).orElseThrow(()->notFound("Prescription not found."));LocalDateTime at=now();try{p.sign(at);}catch(IllegalStateException ex){throw conflict(ex.getMessage());}p=prescriptions.save(p);event(d,q,"PRESCRIPTION",p.getId(),"PRESCRIPTION_SIGNED",at);return PrescriptionResponse.from(p);}
+    @Transactional(readOnly = true)
+    public List<PrescriptionResponse> prescriptions(Jwt jwt, Long queueId, boolean includeDiscarded) {
+        Doctor d = doctor(jwt);
+        DoctorQueueEntry q = assigned(queueId, d.getId());
+        return prescriptions.findAllByPatientVisit_IdOrderByRevisionDesc(q.getPatientVisit().getId()).stream()
+                // Older clients must never interpret a discarded draft as a signed prescription.
+                .filter(p -> includeDiscarded || p.getStatus() != Prescription.State.DISCARDED)
+                .map(p -> PrescriptionResponse.from(p, includeDiscarded && p.getDoctor().getId().equals(d.getId()))).toList();
+    }
+    @Transactional
+    public PrescriptionResponse createPrescription(Jwt jwt, Long queueId, PrescriptionRequest r) {
+        Doctor d = doctor(jwt);
+        DoctorQueueEntry q = editable(queueId, d.getId());
+        // The encounter lock serializes creates. Use a locking read so a concurrent
+        // committed draft is visible even under repeatable-read isolation.
+        List<Prescription> history = prescriptions.findAllForUpdateByVisitId(q.getPatientVisit().getId());
+        if (history.stream().anyMatch(p -> p.getStatus() == Prescription.State.DRAFT)) {
+            throw conflict("A prescription draft already exists for this visit. Reopen and edit the saved draft.");
+        }
+        int revision = history.stream().mapToInt(Prescription::getRevision).max().orElse(0) + 1;
+        Prescription supersedes = validateReplacement(history, r.supersedesPrescriptionId(), d.getId());
+        if (supersedes != null && revision <= supersedes.getRevision()) {
+            throw conflict("Prescription revision is invalid.");
+        }
+        LocalDateTime at = now();
+        Prescription p = new Prescription(q.getPatientVisit(), d, revision, supersedes, r.notes(), at);
+        p.replaceItems(r.items().stream().map(PrescriptionItem::new).toList());
+        p = prescriptions.save(p);
+        event(d, q, "PRESCRIPTION", p.getId(),
+                supersedes == null ? "PRESCRIPTION_DRAFT_CREATED" : "PRESCRIPTION_REPLACEMENT_CREATED", at);
+        return PrescriptionResponse.from(p, true);
+    }
+    @Transactional public PrescriptionResponse updatePrescription(Jwt jwt,Long queueId,Long id,PrescriptionRequest r){Doctor d=doctor(jwt);DoctorQueueEntry q=editable(queueId,d.getId());Prescription p=prescriptions.findAllForUpdateByVisitId(q.getPatientVisit().getId()).stream().filter(x->id.equals(x.getId())&&x.getDoctor().getId().equals(d.getId())).findFirst().orElseThrow(()->notFound("Prescription not found."));if(p.getStatus()!=Prescription.State.DRAFT)throw conflict("Signed or discarded prescriptions are immutable.");verifyDraftToken(p, r.expectedToken());p.updateNotes(r.notes());p.replaceItems(List.of());prescriptions.flush();p.replaceItems(r.items().stream().map(PrescriptionItem::new).toList());p=prescriptions.save(p);event(d,q,"PRESCRIPTION",p.getId(),"PRESCRIPTION_DRAFT_UPDATED",now());return PrescriptionResponse.from(p, true);}
+    @Transactional
+    public PrescriptionResponse signPrescription(Jwt jwt, Long queueId, Long id, String expectedToken) {
+        Doctor d = doctor(jwt);
+        DoctorQueueEntry q = editable(queueId, d.getId());
+        List<Prescription> history = prescriptions.findAllForUpdateByVisitId(q.getPatientVisit().getId());
+        Prescription p = history.stream()
+                .filter(x -> id.equals(x.getId()) && x.getDoctor().getId().equals(d.getId()))
+                .findFirst().orElseThrow(() -> notFound("Prescription not found."));
+        if (p.getStatus() != Prescription.State.DRAFT) throw conflict("Only draft prescriptions can be signed.");
+        if (history.stream().filter(x -> x.getStatus() == Prescription.State.DRAFT).count() > 1) {
+            throw conflict("Resolve multiple prescription drafts before signing.");
+        }
+        verifyDraftToken(p, expectedToken);
+        Prescription previous = validateReplacement(history,
+                p.getSupersedes() == null ? null : p.getSupersedes().getId(), d.getId());
+        if (previous != null && p.getRevision() <= previous.getRevision()) {
+            throw conflict("Replacement draft has an invalid revision.");
+        }
+        LocalDateTime at = now();
+        try { p.sign(at); } catch (IllegalStateException ex) { throw conflict(ex.getMessage()); }
+        p = prescriptions.save(p);
+        event(d, q, "PRESCRIPTION", p.getId(), "PRESCRIPTION_SIGNED", at);
+        if (previous != null) {
+            event(d, q, "PRESCRIPTION", previous.getId(), "PRESCRIPTION_SUPERSEDED", at);
+        }
+        return PrescriptionResponse.from(p);
+    }
+    @Transactional
+    public PrescriptionResponse discardPrescription(Jwt jwt, Long queueId, Long id, String expectedToken) {
+        Doctor d = doctor(jwt);
+        DoctorQueueEntry q = editable(queueId, d.getId());
+        Prescription p = prescriptions.findAllForUpdateByVisitId(q.getPatientVisit().getId()).stream()
+                .filter(x -> id.equals(x.getId()) && x.getDoctor().getId().equals(d.getId()))
+                .findFirst().orElseThrow(() -> notFound("Prescription not found."));
+        if (expectedToken == null || !expectedToken.matches("[0-9a-f]{64}")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A saved draft verification token is required.");
+        }
+        // Safe retry after a lost response: do not write another audit event.
+        if (p.getStatus() == Prescription.State.DISCARDED) return PrescriptionResponse.from(p);
+        if (p.getStatus() != Prescription.State.DRAFT) throw conflict("Only unsigned prescription drafts can be discarded.");
+        if (!PrescriptionResponse.draftToken(p).equals(expectedToken)) {
+            throw conflict("This draft changed. Reopen the visit and review its saved medicines before discarding.");
+        }
+        p.discard();
+        p = prescriptions.save(p);
+        event(d, q, "PRESCRIPTION", p.getId(), "PRESCRIPTION_DRAFT_DISCARDED", now());
+        return PrescriptionResponse.from(p);
+    }
+
+    private Prescription validateReplacement(List<Prescription> history, Long expectedCurrentId, Long doctorId) {
+        PrescriptionVersions.Result versions = PrescriptionVersions.resolve(history);
+        if (versions.ambiguous()) {
+            throw conflict("Signed prescription history is ambiguous. Review the records before creating or signing a prescription.");
+        }
+        Prescription current = versions.current();
+        if (current == null && expectedCurrentId == null) return null;
+        if (current == null || !current.getId().equals(expectedCurrentId)) {
+            throw conflict("The current signed prescription changed or was not selected. Reopen this visit and create a replacement from the current version.");
+        }
+        if (!current.getDoctor().getId().equals(doctorId)) {
+            throw conflict("The current signed prescription belongs to another doctor.");
+        }
+        return current;
+    }
+
+    private static void verifyDraftToken(Prescription draft, String expectedToken) {
+        if (expectedToken == null || !expectedToken.matches("[0-9a-f]{64}")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A saved draft verification token is required. Reopen the visit.");
+        }
+        if (!PrescriptionResponse.draftToken(draft).equals(expectedToken)) {
+            throw conflict("The saved draft changed. Reopen the visit and review the saved medicines before continuing.");
+        }
+    }
+
     @Transactional(readOnly=true) public List<InvestigationOrderResponse> investigations(Jwt jwt,Long queueId){Doctor d=doctor(jwt);DoctorQueueEntry q=assigned(queueId,d.getId());return investigations.findAllByPatientVisit_IdOrderByOrderedAtDesc(q.getPatientVisit().getId()).stream().map(InvestigationOrderResponse::from).toList();}
     @Transactional public InvestigationOrderResponse createInvestigation(Jwt jwt,Long queueId,InvestigationOrderRequest r){Doctor d=doctor(jwt);DoctorQueueEntry q=editable(queueId,d.getId());LocalDateTime at=now();InvestigationOrder o=investigations.save(new InvestigationOrder(q.getPatientVisit(),d,r.type(),r.name(),r.indication(),r.priority(),at));event(d,q,"INVESTIGATION",o.getId(),"INVESTIGATION_ORDERED",at);return InvestigationOrderResponse.from(o);}
     @Transactional public InvestigationOrderResponse investigationStatus(Jwt jwt,Long queueId,Long id,InvestigationStatusRequest r){Doctor d=doctor(jwt);DoctorQueueEntry q=editable(queueId,d.getId());InvestigationOrder o=investigations.findById(id).filter(x->x.getPatientVisit().getId().equals(q.getPatientVisit().getId())&&x.getDoctor().getId().equals(d.getId())).orElseThrow(()->notFound("Investigation order not found."));LocalDateTime at=now();try{o.changeStatus(r.status(),at);}catch(IllegalStateException ex){throw conflict(ex.getMessage());}o=investigations.save(o);event(d,q,"INVESTIGATION",o.getId(),"INVESTIGATION_STATUS_"+o.getStatus(),at);return InvestigationOrderResponse.from(o);}

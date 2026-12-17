@@ -21,13 +21,13 @@ public class Prescription {
     @Column(name = "signed_at") private LocalDateTime signedAt;
     @OneToMany(mappedBy = "prescription", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("itemOrder ASC") private List<PrescriptionItem> items = new ArrayList<>();
-    public enum State { DRAFT, SIGNED }
+    public enum State { DRAFT, SIGNED, DISCARDED }
     protected Prescription() {}
     public Prescription(PatientVisit visit, Doctor doctor, int revision, Prescription supersedes, String notes, LocalDateTime createdAt) {
         patientVisit = visit; this.doctor = doctor; this.revision = revision; this.supersedes = supersedes; this.notes = clean(notes); this.createdAt = createdAt;
     }
     public void replaceItems(List<PrescriptionItem> replacement) {
-        if (status != State.DRAFT) throw new IllegalStateException("Signed prescriptions are immutable.");
+        if (status != State.DRAFT) throw new IllegalStateException("Signed or discarded prescriptions are immutable.");
         items.clear();
         for (int order = 0; order < replacement.size(); order++) {
             PrescriptionItem item = replacement.get(order);
@@ -36,8 +36,12 @@ public class Prescription {
             items.add(item);
         }
     }
-    public void updateNotes(String value) { if (status != State.DRAFT) throw new IllegalStateException("Signed prescriptions are immutable."); notes = clean(value); }
+    public void updateNotes(String value) { if (status != State.DRAFT) throw new IllegalStateException("Signed or discarded prescriptions are immutable."); notes = clean(value); }
     public void sign(LocalDateTime at) { if (status != State.DRAFT) throw new IllegalStateException("Only draft prescriptions can be signed."); status = State.SIGNED; signedAt = at; }
+    public void discard() {
+        if (status != State.DRAFT) throw new IllegalStateException("Only unsigned prescription drafts can be discarded.");
+        status = State.DISCARDED;
+    }
     private static String clean(String v) { return v == null || v.isBlank() ? null : v.trim(); }
     public Long getId() { return id; } public PatientVisit getPatientVisit() { return patientVisit; } public Doctor getDoctor() { return doctor; }
     public int getRevision() { return revision; } public State getStatus() { return status; } public Prescription getSupersedes() { return supersedes; }
