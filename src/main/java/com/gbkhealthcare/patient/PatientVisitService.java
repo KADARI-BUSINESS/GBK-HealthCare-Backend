@@ -162,6 +162,10 @@ public class PatientVisitService {
                         throw new IllegalArgumentException("Visit not found.");
                 }
 
+                if (!VisitClinicalAccess.consultationVisible(visit, doctorAccountId)) {
+                        throw new IllegalArgumentException("Visit not found.");
+                }
+
                 visit.setFollowUpDate(followUpDate);
                 visit.setFollowUpNotes(
                                 followUpNotes == null || followUpNotes.isBlank()

@@ -49,9 +49,8 @@ public class PatientVisitHistoryService {
                                 Collectors.mapping(InvestigationOrderResponse::from, Collectors.toList())));
         return authorized.stream().map(visit -> {
             NursingIntakeRecord handoff = handoffs.get(visit.getId());
-            boolean consultationVisible = "SIGNED".equals(visit.getConsultationStatus())
-                    || visit.getAssignedDoctor() == null || doctorId.equals(visit.getAssignedDoctor().getId());
-            return PatientVisitController.VisitResponse.from(visit, new ClinicalHistory(
+            boolean consultationVisible = VisitClinicalAccess.consultationVisible(visit, doctorId);
+            return PatientVisitController.VisitResponse.forDoctor(visit, doctorId, new ClinicalHistory(
                     visit.getPatientReportedComplaints(),
                     consultationVisible ? visit.getConsultationStatus() : null,
                     consultationVisible ? visit.getAssessment() : null,
@@ -60,8 +59,8 @@ public class PatientVisitHistoryService {
                     handoff == null ? null : NursingIntakeResponse.from(handoff),
                     handoff == null ? null : nurseNames.get(handoff.getNurseStaffId()),
                     pendingIntakes.contains(visit.getId()),
-                    prescriptionsByVisit.getOrDefault(visit.getId(), List.of()),
-                    investigationsByVisit.getOrDefault(visit.getId(), List.of())));
+                    consultationVisible ? prescriptionsByVisit.getOrDefault(visit.getId(), List.of()) : List.of(),
+                    consultationVisible ? investigationsByVisit.getOrDefault(visit.getId(), List.of()) : List.of()));
         }).toList();
     }
 

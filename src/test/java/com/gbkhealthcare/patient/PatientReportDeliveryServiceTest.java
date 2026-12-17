@@ -1,5 +1,6 @@
 package com.gbkhealthcare.patient;
 
+import com.gbkhealthcare.auth.Doctor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -47,16 +48,16 @@ class PatientReportDeliveryServiceTest {
     @Test
     void shouldRejectDeliveryWhenConsentIsMissing() {
 
+        when(patientRepository.findByIdAndDoctorAccount_Id(1L, 1L)).thenReturn(Optional.of(createPatient()));
         assertThrows(
                 IllegalArgumentException.class,
-                () -> deliveryService.requestDelivery(
+                () -> deliveryService.requestDeliveryForDoctor(
                         1L,
                         10L,
-                        false));
+                        false, 1L));
 
         verifyNoInteractions(
                 deliveryRepository,
-                patientRepository,
                 visitRepository,
                 pdfService,
                 emailService);
@@ -68,13 +69,14 @@ class PatientReportDeliveryServiceTest {
         Patient patient = createPatient();
         PatientVisit visit = createVisit(patient);
 
+        when(patientRepository.findByIdAndDoctorAccount_Id(1L, 1L)).thenReturn(Optional.of(patient));
         when(patientRepository.findById(1L))
                 .thenReturn(Optional.of(patient));
 
         when(visitRepository.findById(10L))
                 .thenReturn(Optional.of(visit));
 
-        PatientReportDeliveryService.DeliveryResult result = deliveryService.requestDelivery(1L, 10L, true);
+        PatientReportDeliveryService.DeliveryResult result = deliveryService.requestDeliveryForDoctor(1L, 10L, true, 1L);
 
         assertEquals(
                 PatientReportDelivery.Status.PENDING,
@@ -118,6 +120,7 @@ class PatientReportDeliveryServiceTest {
         when(deliveryRepository.findById(100L))
                 .thenReturn(Optional.of(delivery));
 
+        when(patientRepository.findByIdAndDoctorAccount_Id(1L, 1L)).thenReturn(Optional.of(patient));
         when(patientRepository.findById(1L))
                 .thenReturn(Optional.of(patient));
 
@@ -129,9 +132,9 @@ class PatientReportDeliveryServiceTest {
                 visit,
                 pdfPassword)).thenReturn(encryptedPdf);
 
-        PatientReportDeliveryService.DeliveryResult result = deliveryService.sendPendingReport(
+        PatientReportDeliveryService.DeliveryResult result = deliveryService.sendPendingReportForDoctor(
                 100L,
-                pdfPassword);
+                pdfPassword, 1L);
 
         assertEquals(
                 PatientReportDelivery.Status.SENT,
@@ -143,6 +146,54 @@ class PatientReportDeliveryServiceTest {
         verify(emailService).sendEncryptedClinicalReport(
                 "patient@example.com",
                 encryptedPdf);
+    }
+
+    @Test
+    void ownerCannotRequestSendOrReadStatusOfAnotherDoctorsUnfinishedReport() {
+        Patient patient = createPatient();
+        PatientVisit visit = createVisit(patient);
+        Doctor assignedDoctor = new Doctor();
+        assignedDoctor.setId(2L);
+        visit.setAssignedDoctor(assignedDoctor);
+        visit.setConsultationStatus("DRAFT");
+        when(patientRepository.findByIdAndDoctorAccount_Id(1L, 1L)).thenReturn(Optional.of(patient));
+        when(patientRepository.findById(1L)).thenReturn(Optional.of(patient));
+        when(visitRepository.findById(10L)).thenReturn(Optional.of(visit));
+
+        assertThrows(PatientNotFoundException.class,
+                () -> deliveryService.requestDeliveryForDoctor(1L, 10L, true, 1L));
+
+        PatientReportDelivery delivery = new PatientReportDelivery();
+        delivery.setId(100L);
+        delivery.setPatient(patient);
+        delivery.setVisit(visit);
+        delivery.setConsentGiven(true);
+        delivery.setStatus(PatientReportDelivery.Status.PENDING);
+        when(deliveryRepository.findById(100L)).thenReturn(Optional.of(delivery));
+
+        assertThrows(PatientNotFoundException.class,
+                () -> deliveryService.sendPendingReportForDoctor(100L, "FixturePassword123", 1L));
+        assertThrows(PatientNotFoundException.class,
+                () -> deliveryService.getStatusForDoctor(100L, 1L));
+        assertEquals(PatientReportDelivery.Status.PENDING, delivery.getStatus());
+        verify(deliveryRepository, never()).save(any());
+        verifyNoInteractions(pdfService, emailService);
+    }
+
+    @Test
+    void ownerCanRequestReportForAnotherDoctorsSignedVisit() {
+        Patient patient = createPatient();
+        PatientVisit visit = createVisit(patient);
+        Doctor assignedDoctor = new Doctor();
+        assignedDoctor.setId(2L);
+        visit.setAssignedDoctor(assignedDoctor);
+        visit.setConsultationStatus("SIGNED");
+        when(patientRepository.findByIdAndDoctorAccount_Id(1L, 1L)).thenReturn(Optional.of(patient));
+        when(patientRepository.findById(1L)).thenReturn(Optional.of(patient));
+        when(visitRepository.findById(10L)).thenReturn(Optional.of(visit));
+
+        assertEquals(PatientReportDelivery.Status.PENDING,
+                deliveryService.requestDeliveryForDoctor(1L, 10L, true, 1L).status());
     }
 
     private Patient createPatient() {

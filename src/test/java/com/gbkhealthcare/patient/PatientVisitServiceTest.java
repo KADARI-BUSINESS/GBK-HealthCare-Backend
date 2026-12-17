@@ -114,7 +114,7 @@ class PatientVisitServiceTest {
         PatientVisit assignedVisit = visit(22L, patientWithoutOwner(), DOCTOR_A_ID);
         when(visitRepository.findById(22L)).thenReturn(Optional.of(assignedVisit));
 
-        var result = PatientVisitController.VisitResponse.from(service.getVisitByIdForDoctor(22L, DOCTOR_A_ID));
+        var result = PatientVisitController.VisitResponse.forDoctor(service.getVisitByIdForDoctor(22L, DOCTOR_A_ID), DOCTOR_A_ID, null);
         assertEquals(22L, result.id());
         assertEquals(PATIENT_ID, result.patientId());
         assertNull(result.diagnosis());
@@ -167,6 +167,19 @@ class PatientVisitServiceTest {
         assertThrows(IllegalArgumentException.class,
                 () -> service.updateFollowUpForDoctor(
                         23L, DOCTOR_A_ID, java.time.LocalDate.of(2026, 12, 1), "Follow up"));
+        verify(visitRepository, never()).save(any(PatientVisit.class));
+    }
+
+    @Test
+    void ownerCannotModifyAnotherAssignedDoctorsUnfinishedVisitFollowUp() {
+        PatientVisit draft = visit(24L, patientOwnedBy(DOCTOR_A_ID), 2L);
+        draft.setConsultationStatus("DRAFT");
+        when(visitRepository.findById(24L)).thenReturn(Optional.of(draft));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> service.updateFollowUpForDoctor(
+                        24L, DOCTOR_A_ID, java.time.LocalDate.of(2026, 12, 1), "Follow up"));
+        assertNull(draft.getFollowUpDate());
         verify(visitRepository, never()).save(any(PatientVisit.class));
     }
 

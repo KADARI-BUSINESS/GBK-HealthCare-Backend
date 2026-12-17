@@ -48,7 +48,7 @@ public class PatientVisitController {
                     doctor.getId(),
                     request.toPatientVisit());
 
-            return VisitResponse.from(visit);
+            return VisitResponse.forDoctor(visit, doctor.getId(), null);
         } catch (PatientNotFoundException exception) {
             throw new ResponseStatusException(
                     HttpStatus.NOT_FOUND, "Patient not found.");
@@ -83,9 +83,9 @@ public class PatientVisitController {
         Doctor doctor = getAuthenticatedDoctor(jwt);
 
         try {
-            return VisitResponse.from(
+            return VisitResponse.forDoctor(
                     patientVisitService.getVisitByIdForDoctor(
-                            visitId, doctor.getId()));
+                            visitId, doctor.getId()), doctor.getId(), null);
         } catch (IllegalArgumentException exception) {
             throw new ResponseStatusException(
                     HttpStatus.NOT_FOUND, "Visit not found.");
@@ -108,7 +108,7 @@ public class PatientVisitController {
                     request.followUpDate,
                     request.followUpNotes);
 
-            return VisitResponse.from(visit);
+            return VisitResponse.forDoctor(visit, doctor.getId(), null);
         } catch (IllegalArgumentException exception) {
             throw new ResponseStatusException(
                     HttpStatus.NOT_FOUND, "Visit not found.");
@@ -138,37 +138,36 @@ public class PatientVisitController {
             String diagnosis,
             String treatmentPlan,
             LocalDateTime createdAt,
+            boolean consultationRestricted,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
             PatientVisitHistoryService.ClinicalHistory clinicalHistory) {
 
-        public static VisitResponse from(PatientVisit visit) {
-            return from(visit, null);
-        }
-
-        static VisitResponse from(PatientVisit visit, PatientVisitHistoryService.ClinicalHistory clinicalHistory) {
+        static VisitResponse forDoctor(PatientVisit visit, Long doctorId,
+                PatientVisitHistoryService.ClinicalHistory clinicalHistory) {
+            boolean visible = VisitClinicalAccess.consultationVisible(visit, doctorId);
             return new VisitResponse(
                     visit.getId(),
                     visit.getVisitNumber(),
                     visit.getPatient().getId(),
                     visit.getVisitDate(),
-                    visit.getFollowUpDate(),
-                    visit.getFollowUpNotes(),
-                    visit.getChiefComplaints(),
-                    visit.getPresentIllness(),
-                    visit.getGeneralExamination(),
-                    visit.getHeartExamination(),
-                    visit.getLungsExamination(),
-                    visit.getAbdomenExamination(),
-                    visit.getRectalExamination(),
-                    visit.getTemperature(),
-                    visit.getPulseRate(),
-                    visit.getSpo2(),
-                    visit.getBpSystolic(),
-                    visit.getBpDiastolic(),
+                    visible ? visit.getFollowUpDate() : null,
+                    visible ? visit.getFollowUpNotes() : null,
+                    visible ? visit.getChiefComplaints() : null,
+                    visible ? visit.getPresentIllness() : null,
+                    visible ? visit.getGeneralExamination() : null,
+                    visible ? visit.getHeartExamination() : null,
+                    visible ? visit.getLungsExamination() : null,
+                    visible ? visit.getAbdomenExamination() : null,
+                    visible ? visit.getRectalExamination() : null,
+                    visible ? visit.getTemperature() : null,
+                    visible ? visit.getPulseRate() : null,
+                    visible ? visit.getSpo2() : null,
+                    visible ? visit.getBpSystolic() : null,
+                    visible ? visit.getBpDiastolic() : null,
                     visit.getDoctor(),
-                    visit.getDiagnosis(),
-                    visit.getTreatmentPlan(),
-                    visit.getCreatedAt(), clinicalHistory);
+                    visible ? visit.getDiagnosis() : null,
+                    visible ? visit.getTreatmentPlan() : null,
+                    visit.getCreatedAt(), !visible, clinicalHistory);
         }
     }
 

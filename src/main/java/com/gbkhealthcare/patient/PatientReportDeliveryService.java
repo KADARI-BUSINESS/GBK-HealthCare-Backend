@@ -38,11 +38,8 @@ public class PatientReportDeliveryService {
      *
      * The email address is read from the saved Patient entity.
      */
-    public DeliveryResult requestDelivery(
-            Long patientId,
-            Long visitId,
-            boolean consentGiven) {
-
+    private DeliveryResult requestDelivery(Long patientId, Long visitId, boolean consentGiven,
+            Long doctorAccountId) {
         if (!consentGiven) {
             throw new IllegalArgumentException(
                     "Patient consent is required to email a clinical report.");
@@ -65,6 +62,8 @@ public class PatientReportDeliveryService {
             throw new IllegalArgumentException(
                     "The selected visit does not belong to this patient.");
         }
+
+        VisitClinicalAccess.requireConsultationVisible(visit, doctorAccountId);
 
         String recipientEmail = patient.getEmail();
 
@@ -97,9 +96,7 @@ public class PatientReportDeliveryService {
      * The caller must deliver that password separately through a
      * verified channel.
      */
-    public DeliveryResult sendPendingReport(
-            Long deliveryId,
-            String pdfPassword) {
+    private DeliveryResult sendPendingReport(Long deliveryId, String pdfPassword, Long doctorAccountId) {
 
         if (pdfPassword == null || pdfPassword.length() < 12) {
             throw new IllegalArgumentException(
@@ -112,6 +109,27 @@ public class PatientReportDeliveryService {
                                 "Report delivery with ID "
                                         + deliveryId
                                         + " was not found."));
+
+        Long patientId = delivery.getPatient().getId();
+        Long visitId = delivery.getVisit().getId();
+
+        Patient patient = patientRepository.findById(patientId)
+                .orElseThrow(
+                        () -> new PatientNotFoundException(patientId));
+
+        PatientVisit visit = visitRepository.findById(visitId)
+                .orElseThrow(
+                        () -> new IllegalArgumentException(
+                                "Visit with ID " + visitId + " was not found."));
+
+        if (visit.getPatient() == null
+                || !Objects.equals(patient.getId(), visit.getPatient().getId())) {
+
+            throw new IllegalStateException(
+                    "The report visit no longer matches its patient.");
+        }
+
+        VisitClinicalAccess.requireConsultationVisible(visit, doctorAccountId);
 
         if (!delivery.isConsentGiven()) {
             throw new IllegalStateException(
@@ -138,25 +156,6 @@ public class PatientReportDeliveryService {
         if (delivery.getAttemptCount() >= MAX_ATTEMPTS) {
             throw new IllegalStateException(
                     "Maximum email attempts reached for this report.");
-        }
-
-        Long patientId = delivery.getPatient().getId();
-        Long visitId = delivery.getVisit().getId();
-
-        Patient patient = patientRepository.findById(patientId)
-                .orElseThrow(
-                        () -> new PatientNotFoundException(patientId));
-
-        PatientVisit visit = visitRepository.findById(visitId)
-                .orElseThrow(
-                        () -> new IllegalArgumentException(
-                                "Visit with ID " + visitId + " was not found."));
-
-        if (visit.getPatient() == null
-                || !Objects.equals(patient.getId(), visit.getPatient().getId())) {
-
-            throw new IllegalStateException(
-                    "The report visit no longer matches its patient.");
         }
 
         // Do not silently send a report if the patient's stored email
@@ -215,7 +214,7 @@ public class PatientReportDeliveryService {
 
         verifyDoctorOwnsPatient(patientId, doctorAccountId);
 
-        return requestDelivery(patientId, visitId, consentGiven);
+        return requestDelivery(patientId, visitId, consentGiven, doctorAccountId);
     }
 
     public DeliveryResult sendPendingReportForDoctor(
@@ -232,7 +231,7 @@ public class PatientReportDeliveryService {
 
         verifyDoctorOwnsPatient(patientId, doctorAccountId);
 
-        return sendPendingReport(deliveryId, pdfPassword);
+        return sendPendingReport(deliveryId, pdfPassword, doctorAccountId);
     }
 
     @Transactional(readOnly = true)
@@ -248,6 +247,9 @@ public class PatientReportDeliveryService {
         Long patientId = delivery.getPatient().getId();
 
         verifyDoctorOwnsPatient(patientId, doctorAccountId);
+        PatientVisit visit = visitRepository.findById(delivery.getVisit().getId())
+                .orElseThrow(() -> new PatientNotFoundException(patientId));
+        VisitClinicalAccess.requireConsultationVisible(visit, doctorAccountId);
 
         return DeliveryResult.from(delivery);
     }
@@ -256,6 +258,7 @@ public class PatientReportDeliveryService {
             Long patientId,
             Long doctorAccountId) {
 
+        if (doctorAccountId == null) throw new PatientNotFoundException(patientId);
         patientRepository
                 .findByIdAndDoctorAccount_Id(patientId, doctorAccountId)
                 .orElseThrow(() -> new PatientNotFoundException(patientId));
