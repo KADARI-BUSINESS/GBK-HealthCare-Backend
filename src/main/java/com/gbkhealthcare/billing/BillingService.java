@@ -16,6 +16,7 @@ import java.util.*;
 @Service
 public class BillingService {
         private static final ZoneId CLINIC_ZONE = ZoneId.of("Asia/Kolkata");
+        static final int CHECKOUT_READ_BATCH_SIZE = 200;
         private final StaffAccessService staffAccess;
         private final AdminAccountRepository admins;
         private final PatientVisitRepository visits;
@@ -327,8 +328,18 @@ public class BillingService {
         @Transactional(readOnly = true)
         public List<CheckoutQueueItemResponse> checkoutQueue(Jwt jwt) {
                 staffAccess.requireRole(jwt, StaffRole.CHECKOUT);
-                return visits.findAllByConsultationStatusAndCheckoutStatusOrderByCreatedAtAsc("SIGNED", "PENDING")
-                                .stream().map(this::checkoutItem).toList();
+                List<PatientVisit> pending = visits.findAllByConsultationStatusAndCheckoutStatusOrderByCreatedAtAsc("SIGNED", "PENDING");
+                List<CheckoutQueueItemResponse> results = new ArrayList<>(pending.size());
+                // Batch the related reads, not the user-visible rows. Every pending encounter stays discoverable.
+                for (int start = 0; start < pending.size(); start += CHECKOUT_READ_BATCH_SIZE) {
+                        List<PatientVisit> batch = pending.subList(start, Math.min(start + CHECKOUT_READ_BATCH_SIZE, pending.size()));
+                        CheckoutQueueBatchReader snapshot = CheckoutQueueBatchReader.load(batch, invoices, refunds, adjustments);
+                        for (PatientVisit visit : batch) {
+                                BillingInvoice invoice = snapshot.invoiceFor(visit.getId());
+                                results.add(checkoutItem(visit, invoice, snapshot.refunded(invoice), snapshot.adjusted(invoice)));
+                        }
+                }
+                return List.copyOf(results);
         }
 
         @Transactional
@@ -448,11 +459,8 @@ public class BillingService {
                 return invoices.findByIdForUpdate(id).orElseThrow(() -> notFound("Invoice not found."));
         }
 
-        private CheckoutQueueItemResponse checkoutItem(PatientVisit visit) {
-                BillingInvoice invoice = invoices
-                                .findFirstByPatientVisit_IdAndStatusNot(visit.getId(), BillingInvoice.Status.VOID)
-                                .orElse(null);
-                BigDecimal refunded = BigDecimal.ZERO, adjustment = BigDecimal.ZERO;
+        private CheckoutQueueItemResponse checkoutItem(PatientVisit visit, BillingInvoice invoice,
+                        BigDecimal refunded, BigDecimal adjustment) {
                 String invoiceStatus = null, number = null;
                 Long invoiceId = null;
                 BigDecimal total = BigDecimal.ZERO, paid = BigDecimal.ZERO, outstanding = BigDecimal.ZERO;
@@ -463,12 +471,6 @@ public class BillingService {
                         total = invoice.getTotal();
                         paid = invoice.getPaidAmount();
                         outstanding = invoice.getOutstandingAmount();
-                        for (BillingPayment p : payments.findAllByInvoice_IdOrderByPaidAtAsc(invoice.getId()))
-                                refunded = refunded.add(refunds.findAllByPayment_IdOrderByRefundedAtAsc(p.getId())
-                                                .stream().map(BillingRefund::getAmount)
-                                                .reduce(BigDecimal.ZERO, BigDecimal::add));
-                        adjustment = adjustments.findAllByInvoice_IdOrderByCreatedAtAsc(invoice.getId()).stream()
-                                        .map(BillingAdjustment::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
                 }
                 List<String> blockers = checkoutBlockers(visit, invoice);
                 return new CheckoutQueueItemResponse(visit.getId(), visit.getPatient().getId(),
