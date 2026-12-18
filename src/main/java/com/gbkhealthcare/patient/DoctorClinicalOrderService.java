@@ -79,6 +79,39 @@ public class DoctorClinicalOrderService {
         }
         return PrescriptionResponse.from(p);
     }
+    /** Separate signing is only for an already completed consultation's explicit replacement. */
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public PrescriptionResponse signReplacement(Jwt jwt, Long queueId, Long id, String expectedToken) {
+        Doctor doctor = doctor(jwt);
+        DoctorQueueEntry entry = editable(queueId, doctor.getId());
+        if (!"CONSULTATION_SIGNED".equals(entry.getStatus())
+                || !"SIGNED".equals(entry.getPatientVisit().getConsultationStatus())) {
+            throw conflict("Sign the prescription together with the consultation using Review & complete.");
+        }
+        return signPrescription(jwt, queueId, id, expectedToken);
+    }
+
+    /** Called only inside the atomic consultation transaction, with the encounter locked. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void signReviewedDraftForCompletion(Jwt jwt, Long queueId) {
+        Doctor doctor = doctor(jwt);
+        DoctorQueueEntry entry = editable(queueId, doctor.getId());
+        if (!"IN_CONSULTATION".equals(entry.getStatus())) throw conflict("Only an active consultation can be completed.");
+        List<Prescription> history = prescriptions.findAllForUpdateByVisitId(entry.getPatientVisit().getId());
+        PrescriptionVersions.Result versions = PrescriptionVersions.resolve(history);
+        if (versions.ambiguous()) throw conflict("Resolve ambiguous signed prescription history before completing.");
+        if (versions.current() != null && !doctor.getId().equals(versions.current().getDoctor().getId()))
+            throw conflict("The current signed prescription belongs to another doctor.");
+        List<Prescription> drafts = history.stream().filter(p -> p.getStatus() == Prescription.State.DRAFT).toList();
+        if (drafts.size() > 1) throw conflict("Resolve multiple prescription drafts before completing.");
+        if (drafts.size() == 1) {
+            Prescription draft = drafts.get(0);
+            if (!doctor.getId().equals(draft.getDoctor().getId())) throw conflict("Prescription draft belongs to another doctor.");
+            if (draft.getItems().isEmpty()) throw conflict("A prescription draft must contain at least one medicine.");
+            signPrescription(jwt, queueId, draft.getId(), PrescriptionResponse.draftToken(draft));
+        }
+    }
+
     @Transactional
     public PrescriptionResponse discardPrescription(Jwt jwt, Long queueId, Long id, String expectedToken) {
         Doctor d = doctor(jwt);

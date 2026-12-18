@@ -32,6 +32,18 @@ class DoctorClinicalOrderServiceTest {
     @Test void createsMultiItemDraftWithStableZeroBasedOrderAndAudits(){when(prescriptions.findAllForUpdateByVisitId(44L)).thenReturn(List.of());when(prescriptions.save(any())).thenAnswer(i->i.getArgument(0));PrescriptionResponse result=service.createPrescription(jwt,3L,rx());assertEquals(1,result.revision());assertEquals("DRAFT",result.status().name());assertEquals(2,result.items().size());assertEquals(List.of("Medicine A","Medicine B"),result.items().stream().map(PrescriptionItemResponse::medicineName).toList());ArgumentCaptor<Prescription> saved=ArgumentCaptor.forClass(Prescription.class);verify(prescriptions).save(saved.capture());assertEquals(List.of(0,1),saved.getValue().getItems().stream().map(PrescriptionItem::getItemOrder).toList());verify(audit).save(any(ClinicalOrderAuditEvent.class));}
     @Test void createsSingleItemDraftAtOrderZero(){when(prescriptions.findAllForUpdateByVisitId(44L)).thenReturn(List.of());when(prescriptions.save(any())).thenAnswer(i->i.getArgument(0));PrescriptionRequest single=new PrescriptionRequest(null,List.of(rx().items().get(0)),null);PrescriptionResponse result=service.createPrescription(jwt,3L,single);assertEquals(1,result.items().size());ArgumentCaptor<Prescription> saved=ArgumentCaptor.forClass(Prescription.class);verify(prescriptions).save(saved.capture());assertEquals(0,saved.getValue().getItems().get(0).getItemOrder());}
     @Test void deniesDoctorWhoseEncounterIsNotAssigned(){when(queue.findAssignedForUpdate(3L,9L)).thenReturn(Optional.empty());assertThrows(ResponseStatusException.class,()->service.createPrescription(jwt,3L,rx()));verifyNoInteractions(prescriptions);}
+    @Test void printablePrescriptionIncludesAssociatedDoctorsCurrentProfile() {
+        doctor.setFullName("Synthetic doctor");
+        doctor.setMedicalRegistrationNumber("DEMO-123");
+        Prescription p = new Prescription(visit, doctor, 1, null, "note", LocalDateTime.now());
+        p.sign(LocalDateTime.now());
+        PrescriptionResponse response = PrescriptionResponse.from(p);
+        assertEquals(doctor.getId(), response.doctorId());
+        assertEquals("Synthetic doctor", response.doctorFullName());
+        assertEquals("DEMO-123", response.doctorMedicalRegistrationNumber());
+        assertNull(response.discardToken());
+    }
+
     @Test void signedPrescriptionIsImmutable(){Prescription signed=new Prescription(visit,doctor,1,null,"note",LocalDateTime.now());signed.replaceItems(rx().items().stream().map(PrescriptionItem::new).toList());signed.sign(LocalDateTime.now());org.springframework.test.util.ReflectionTestUtils.setField(signed, "id", 8L);when(prescriptions.findAllForUpdateByVisitId(44L)).thenReturn(List.of(signed));assertThrows(ResponseStatusException.class,()->service.updatePrescription(jwt,3L,8L,rx()));verify(prescriptions,never()).save(any());}
     @Test void signingDraftMakesItImmutableAndAudits(){Prescription draft=new Prescription(visit,doctor,1,null,"note",LocalDateTime.now());draft.replaceItems(rx().items().stream().map(PrescriptionItem::new).toList());org.springframework.test.util.ReflectionTestUtils.setField(draft, "id", 8L);when(prescriptions.findAllForUpdateByVisitId(44L)).thenReturn(List.of(draft));when(prescriptions.save(any())).thenAnswer(i->i.getArgument(0));PrescriptionResponse result=service.signPrescription(jwt,3L,8L,PrescriptionResponse.draftToken(draft));assertEquals(Prescription.State.SIGNED,result.status());assertNotNull(result.signedAt());verify(audit).save(argThat(e->e.getActionType().equals("PRESCRIPTION_SIGNED")));assertThrows(IllegalStateException.class,()->draft.updateNotes("change"));}
     @Test void refusesSecondDraftBeforeSaveOrAudit() {

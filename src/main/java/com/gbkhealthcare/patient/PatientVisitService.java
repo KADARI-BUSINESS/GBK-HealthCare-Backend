@@ -155,7 +155,7 @@ public class PatientVisitService {
                         LocalDate followUpDate,
                         String followUpNotes) {
 
-                PatientVisit visit = patientVisitRepository.findById(visitId)
+                PatientVisit visit = patientVisitRepository.lockForFollowUpScheduling(visitId)
                                 .orElseThrow(() -> new IllegalArgumentException("Visit not found."));
 
                 if (!isOwnedByDoctor(visit.getPatient(), doctorAccountId)) {
@@ -164,6 +164,16 @@ public class PatientVisitService {
 
                 if (!VisitClinicalAccess.consultationVisible(visit, doctorAccountId)) {
                         throw new IllegalArgumentException("Visit not found.");
+                }
+
+                // OPD follow-up status lives in the audited follow-up entity.
+                // The old singular endpoint must not create a second, unrelated
+                // schedule on PatientVisit. Preserve the legacy-only write path.
+                if (visit.getCheckedInByStaffId() != null || visit.getEncounterStatus() != null
+                                || visit.getConsultationStatus() != null) {
+                        throw new org.springframework.web.server.ResponseStatusException(
+                                        org.springframework.http.HttpStatus.CONFLICT,
+                                        "Use the guided follow-up scheduling or Patient Records for OPD visits.");
                 }
 
                 visit.setFollowUpDate(followUpDate);

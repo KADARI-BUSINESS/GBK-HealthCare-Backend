@@ -46,6 +46,19 @@ public class DoctorOpdService {
         return queue.findActiveForDoctor(doctor.getId()).stream().map(q -> DoctorOpdQueueItemResponse.from(q, now)).toList();
     }
 
+    public record QueueSummary(java.time.LocalDate clinicDate, long signedToday, long checkoutCompletedToday) {}
+
+    @Transactional(readOnly = true)
+    public QueueSummary queueSummary(Jwt jwt) {
+        Doctor doctor = requireDoctor(jwt);
+        java.time.LocalDate today = now().toLocalDate();
+        LocalDateTime start = today.atStartOfDay();
+        LocalDateTime end = today.plusDays(1).atStartOfDay();
+        return new QueueSummary(today,
+                queue.countSignedBetween(doctor.getId(), start, end),
+                queue.countCheckoutCompletedBetween(doctor.getId(), start, end));
+    }
+
     @Transactional
     public DoctorOpdQueueItemResponse claim(Jwt jwt, Long queueId) {
         Doctor doctor = requireDoctor(jwt); DoctorQueueEntry entry = lock(queueId, doctor.getId()); LocalDateTime at = now();
@@ -96,7 +109,7 @@ public class DoctorOpdService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Signed nursing handoff not found."));
         StaffAccount nurse = staff.findById(record.getNurseStaffId()).orElse(null);
         return new DoctorNursingIntakeResponse(NursingIntakeResponse.from(record), record.getNurseStaffId(),
-                nurse == null ? "Staff account unavailable" : nurse.getFullName(), record.getSignedAt());
+                nurse == null ? "Staff account unavailable" : nurse.getFullName(), record.getSignedAt(), entry.getPatientVisit().getId());
     }
 
     @Transactional
@@ -176,7 +189,7 @@ public class DoctorOpdService {
         return ConsultationAddendumResponse.from(saved);
     }
 
-    private Doctor requireDoctor(Jwt jwt) {
+    Doctor requireDoctor(Jwt jwt) {
         if (jwt == null || jwt.getSubject() == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Doctor authentication is required.");
         Long id = null;
         try {
@@ -193,7 +206,7 @@ public class DoctorOpdService {
     private DoctorQueueEntry assigned(Long queueId, Long doctorId) {
         return queue.findAssigned(queueId, doctorId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Assigned Doctor encounter not found."));
     }
-    private DoctorQueueEntry lock(Long queueId, Long doctorId) {
+    DoctorQueueEntry lock(Long queueId, Long doctorId) {
         return queue.findAssignedForUpdate(queueId, doctorId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Assigned Doctor encounter not found."));
     }
     private void saveAudit(Doctor doctor, DoctorQueueEntry entry, String action, LocalDateTime at) {

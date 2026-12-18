@@ -162,7 +162,7 @@ class PatientVisitServiceTest {
     @Test
     void assignedOnlyDoctorStillCannotUpdateVisitFollowUp() {
         PatientVisit assignedVisit = visit(23L, patientOwnedBy(2L), DOCTOR_A_ID);
-        when(visitRepository.findById(23L)).thenReturn(Optional.of(assignedVisit));
+        when(visitRepository.lockForFollowUpScheduling(23L)).thenReturn(Optional.of(assignedVisit));
 
         assertThrows(IllegalArgumentException.class,
                 () -> service.updateFollowUpForDoctor(
@@ -174,13 +174,34 @@ class PatientVisitServiceTest {
     void ownerCannotModifyAnotherAssignedDoctorsUnfinishedVisitFollowUp() {
         PatientVisit draft = visit(24L, patientOwnedBy(DOCTOR_A_ID), 2L);
         draft.setConsultationStatus("DRAFT");
-        when(visitRepository.findById(24L)).thenReturn(Optional.of(draft));
+        when(visitRepository.lockForFollowUpScheduling(24L)).thenReturn(Optional.of(draft));
 
         assertThrows(IllegalArgumentException.class,
                 () -> service.updateFollowUpForDoctor(
                         24L, DOCTOR_A_ID, java.time.LocalDate.of(2026, 12, 1), "Follow up"));
         assertNull(draft.getFollowUpDate());
         verify(visitRepository, never()).save(any(PatientVisit.class));
+    }
+
+    @Test
+    void legacyFollowUpWriteCannotBypassOpdWorkflow() {
+        PatientVisit signed = visit(25L, patientOwnedBy(DOCTOR_A_ID), DOCTOR_A_ID);
+        signed.setConsultationStatus("SIGNED");
+        when(visitRepository.lockForFollowUpScheduling(25L)).thenReturn(Optional.of(signed));
+        var error = assertThrows(ResponseStatusException.class, () -> service.updateFollowUpForDoctor(
+                25L, DOCTOR_A_ID, java.time.LocalDate.of(2026, 12, 24), "Synthetic follow-up"));
+        assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+        assertNull(signed.getFollowUpDate());
+        verify(visitRepository, never()).save(any(PatientVisit.class));
+    }
+
+    @Test
+    void legacyOnlyFollowUpUpdateRemainsSupported() {
+        PatientVisit legacy = visit(26L, patientOwnedBy(DOCTOR_A_ID), DOCTOR_A_ID);
+        when(visitRepository.lockForFollowUpScheduling(26L)).thenReturn(Optional.of(legacy));
+        when(visitRepository.save(legacy)).thenReturn(legacy);
+        var date = java.time.LocalDate.of(2026, 12, 24);
+        assertEquals(date, service.updateFollowUpForDoctor(26L, DOCTOR_A_ID, date, "Synthetic").getFollowUpDate());
     }
 
     @Test

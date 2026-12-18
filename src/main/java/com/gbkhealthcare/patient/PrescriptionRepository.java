@@ -12,8 +12,9 @@ import java.util.Optional;
 public interface PrescriptionRepository extends Repository<Prescription, Long> {
     Prescription save(Prescription prescription);
     Optional<Prescription> findById(Long id);
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = "doctor")
     List<Prescription> findAllByPatientVisit_IdOrderByRevisionDesc(Long visitId);
-    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = "items")
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"items", "doctor"})
     @org.springframework.data.jpa.repository.Query("""
             select distinct p from Prescription p
             where p.patientVisit.id in :visitIds and p.doctor.id = :doctorId and p.signedAt is not null

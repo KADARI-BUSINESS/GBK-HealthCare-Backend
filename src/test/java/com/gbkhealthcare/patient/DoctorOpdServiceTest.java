@@ -39,6 +39,25 @@ class DoctorOpdServiceTest {
         verify(queue, never()).findActiveForDoctor(42L);
     }
 
+    @Test void summaryCountsOnlyTheAuthenticatedDoctorOnTheClinicCalendar() {
+        when(queue.countSignedBetween(eq(41L), any(), any())).thenReturn(5L);
+        when(queue.countCheckoutCompletedBetween(eq(41L), any(), any())).thenReturn(4L);
+        var summary = service.queueSummary(jwt);
+        assertEquals(5L, summary.signedToday());
+        assertEquals(4L, summary.checkoutCompletedToday());
+        var start = summary.clinicDate().atStartOfDay();
+        var end = summary.clinicDate().plusDays(1).atStartOfDay();
+        verify(queue).countSignedBetween(41L, start, end);
+        verify(queue).countCheckoutCompletedBetween(41L, start, end);
+        verifyNoMoreInteractions(queue);
+    }
+
+    @Test void summaryRejectsDisabledDoctorBeforeCounting() {
+        doctor.setEnabled(false);
+        assertThrows(ResponseStatusException.class, () -> service.queueSummary(jwt));
+        verifyNoInteractions(queue);
+    }
+
     @Test void unassignedDoctorCannotClaimEncounter() {
         when(queue.findAssignedForUpdate(7L, 41L)).thenReturn(Optional.empty());
         ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> service.claim(jwt, 7L));

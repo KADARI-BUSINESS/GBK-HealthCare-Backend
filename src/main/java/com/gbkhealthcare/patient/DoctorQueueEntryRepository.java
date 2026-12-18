@@ -43,6 +43,26 @@ public interface DoctorQueueEntryRepository extends Repository<DoctorQueueEntry,
             """)
     Page<DoctorQueueEntry> findStaffOpdActive(Pageable pageable);
 
+    // Count events on the clinic day, including visits no longer in the active queue.
+    @Query("""
+            select count(q) from DoctorQueueEntry q join q.patientVisit v
+            where q.assignedDoctor.id = :doctorId
+              and q.status = 'CONSULTATION_SIGNED' and v.consultationStatus = 'SIGNED'
+              and v.consultationSignedAt >= :start and v.consultationSignedAt < :end
+            """)
+    long countSignedBetween(@Param("doctorId") Long doctorId,
+            @Param("start") java.time.LocalDateTime start, @Param("end") java.time.LocalDateTime end);
+
+    @Query("""
+            select count(q) from DoctorQueueEntry q join q.patientVisit v
+            where q.assignedDoctor.id = :doctorId
+              and q.status = 'CONSULTATION_SIGNED' and v.consultationStatus = 'SIGNED'
+              and v.checkoutStatus = 'COMPLETE'
+              and v.checkoutCompletedAt >= :start and v.checkoutCompletedAt < :end
+            """)
+    long countCheckoutCompletedBetween(@Param("doctorId") Long doctorId,
+            @Param("start") java.time.LocalDateTime start, @Param("end") java.time.LocalDateTime end);
+
     @Query("""
             select count(q) from DoctorQueueEntry q
             where q.status = 'WAITING' and q.patientVisit.visitDate = :today

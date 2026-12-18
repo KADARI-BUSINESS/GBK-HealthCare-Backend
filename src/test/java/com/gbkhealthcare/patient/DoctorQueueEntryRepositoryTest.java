@@ -34,6 +34,38 @@ class DoctorQueueEntryRepositoryTest {
     @Autowired private InvestigationOrderRepository investigations;
 
     @Test
+    void completionCountsUseEventDayAndDoctorAndIncludeAlreadyCheckedOutVisits() {
+        Doctor doctor = saveDoctor("summary-doctor@example.test");
+        Doctor other = saveDoctor("summary-other@example.test");
+        Patient patient = savePatient(doctor);
+        LocalDateTime start = LocalDateTime.of(2026, 12, 18, 0, 0);
+        LocalDateTime end = start.plusDays(1);
+        DoctorQueueEntry earlier = saveQueueEntry(patient, doctor, 1, start.minusDays(1), false, "CONSULTATION_SIGNED", "COMPLETE");
+        earlier.getPatientVisit().setCheckoutCompletedAt(start);
+        DoctorQueueEntry signed = saveQueueEntry(patient, doctor, 2, start.plusHours(2), false, "CONSULTATION_SIGNED", "PENDING");
+        DoctorQueueEntry completed = saveQueueEntry(patient, doctor, 3, start.plusHours(3), false, "CONSULTATION_SIGNED", "COMPLETE");
+        completed.getPatientVisit().setCheckoutCompletedAt(start.plusHours(4));
+        DoctorQueueEntry tomorrow = saveQueueEntry(patient, doctor, 4, end.minusMinutes(10), false, "CONSULTATION_SIGNED", "COMPLETE");
+        tomorrow.getPatientVisit().setCheckoutCompletedAt(end);
+        DoctorQueueEntry unrelated = saveQueueEntry(patient, other, 5, start.plusHours(1), false, "CONSULTATION_SIGNED", "COMPLETE");
+        unrelated.getPatientVisit().setCheckoutCompletedAt(start.plusHours(2));
+        saveQueueEntry(patient, doctor, 6, start.plusHours(1), false, "WAITING", "PENDING");
+        entityManager.flush();
+        entityManager.clear();
+        assertEquals(2L, queueRepository.countSignedBetween(doctor.getId(), start, end));
+        assertEquals(2L, queueRepository.countCheckoutCompletedBetween(doctor.getId(), start, end));
+        assertEquals(1L, queueRepository.countSignedBetween(other.getId(), start, end));
+        assertEquals(1L, queueRepository.countCheckoutCompletedBetween(other.getId(), start, end));
+        assertTrue(queueRepository.findActiveForDoctor(doctor.getId()).stream().anyMatch(q -> q.getId().equals(signed.getId())));
+        assertTrue(queueRepository.findActiveForDoctor(doctor.getId()).stream().noneMatch(q -> q.getId().equals(completed.getId())));
+        var pendingCheckout = visitRepository.findAllByConsultationStatusAndCheckoutStatusOrderByCreatedAtAsc("SIGNED", "PENDING");
+        assertEquals(List.of(signed.getPatientVisit().getId()), pendingCheckout.stream().map(PatientVisit::getId).toList());
+        assertTrue(org.hibernate.Hibernate.isInitialized(pendingCheckout.get(0).getPatient()));
+        assertTrue(org.hibernate.Hibernate.isInitialized(pendingCheckout.get(0).getAssignedDoctor()));
+
+    }
+
+    @Test
     void activeQueueExcludesCompletedCheckoutAndPreservesPendingOrderingAndHistoryAccess() {
         Doctor assignedDoctor = saveDoctor("queue-active@example.test");
         Doctor otherDoctor = saveDoctor("queue-other@example.test");

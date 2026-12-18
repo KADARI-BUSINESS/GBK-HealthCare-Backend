@@ -64,6 +64,7 @@ public interface PatientVisitRepository
     @Query("select v from PatientVisit v where v.id = :visitId")
     Optional<PatientVisit> lockForFollowUpScheduling(@Param("visitId") Long visitId);
 
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"patient", "assignedDoctor"})
     List<PatientVisit> findAllByConsultationStatusAndCheckoutStatusOrderByCreatedAtAsc(String consultationStatus, String checkoutStatus);
 
     @Query(value = """

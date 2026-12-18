@@ -9,7 +9,8 @@ import java.util.List;
 
 public record PrescriptionResponse(Long id, Long patientVisitId, Long doctorId, int revision,
         Prescription.State status, Long supersedesPrescriptionId, String notes, LocalDateTime createdAt,
-        LocalDateTime signedAt, List<PrescriptionItemResponse> items, String discardToken) {
+        LocalDateTime signedAt, List<PrescriptionItemResponse> items, String discardToken,
+        String doctorFullName, String doctorMedicalRegistrationNumber) {
     static PrescriptionResponse from(Prescription p) {
         return from(p, false);
     }
@@ -19,7 +20,8 @@ public record PrescriptionResponse(Long id, Long patientVisitId, Long doctorId, 
                 p.getRevision(), p.getStatus(), p.getSupersedes() == null ? null : p.getSupersedes().getId(),
                 p.getNotes(), p.getCreatedAt(), p.getSignedAt(),
                 p.getItems().stream().map(PrescriptionItemResponse::from).toList(),
-                includeDiscardToken && p.getStatus() == Prescription.State.DRAFT ? draftToken(p) : null);
+                includeDiscardToken && p.getStatus() == Prescription.State.DRAFT ? draftToken(p) : null,
+                p.getDoctor().getFullName(), p.getDoctor().getMedicalRegistrationNumber());
     }
 
     // A content fingerprint, not a credential. A stale or changed draft cannot be silently discarded.
